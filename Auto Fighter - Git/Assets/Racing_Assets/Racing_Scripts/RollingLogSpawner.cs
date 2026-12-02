@@ -129,31 +129,9 @@ public class RollingLogSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
     private void Update()
     {
-        if (_queueState.IsControlled)
-        {
-            PruneActive();
-            if (CanOfferSpawnRequest() && _queueState.TrySubmit(this))
-                ScheduleNextSpawn();
-            return;
-        }
-
+        // The shared queue is sequential and slow, so a log request waits behind every other
+        // hazard and often never shows up. Logs keep the interval configured on this spawner.
         AttemptSpawnOnce(scheduleOnFailure: true);
-    }
-
-    private bool CanOfferSpawnRequest()
-    {
-        if (!enableSpawning || rollingLogPrefab == null || trackGenerator == null || playerTransform == null)
-            return false;
-        if (_path.Count < 2 || _totalLength <= 0.01f)
-            return false;
-        if (_active.Count >= maxActiveLogs)
-            return false;
-        if (Time.time < _nextSpawnTime)
-            return false;
-
-        float playerS = GetPlayerDistance();
-        float norm = _totalLength > 1e-4f ? playerS / _totalLength : 0f;
-        return norm >= minNormalizedProgressToSpawn;
     }
 
     private bool AttemptSpawnOnce(bool scheduleOnFailure)
@@ -189,12 +167,20 @@ public class RollingLogSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
         bool spawned = TrySpawnAt(spawnS, signedSpeed);
         if (scheduleOnFailure)
-            ScheduleNextSpawn();
+        {
+            if (spawned)
+                ScheduleNextSpawn();
+            else
+                _nextSpawnTime = Time.time + 1.25f;
+        }
         return spawned;
     }
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
         RebuildPath();
@@ -259,6 +245,8 @@ public class RollingLogSpawner : MonoBehaviour, ITrackSpawnQueueSource
         }
 
         spawnS = Mathf.Clamp(spawnS, 0f, _totalLength);
+        if (VoidWallWorldCull.HasPassedDeathPoint(spawnS))
+            return false;
 
         // Reject if spawn band had no room (e.g. behind spawn at track start)
         if (towardPlayer)
@@ -288,8 +276,8 @@ public class RollingLogSpawner : MonoBehaviour, ITrackSpawnQueueSource
         float lateral = Random.Range(-usable, usable);
         Vector3 lateralPos = center + right * lateral;
 
-        Vector3 origin = lateralPos + Vector3.up * raycastStartHeight;
-        if (!Physics.Raycast(origin, Vector3.down, out RaycastHit hit, raycastStartHeight + raycastDownDistance, roadLayer, QueryTriggerInteraction.Ignore))
+        int groundMask = roadLayer.value | LayerMask.GetMask("Road", "RoadSurface");
+        if (!SpawnUtils.TryRaycastDownFromHigh(lateralPos, groundMask, raycastStartHeight, raycastDownDistance, out RaycastHit hit))
             return false;
 
         Transform parent = spawnParent != null ? spawnParent : transform;

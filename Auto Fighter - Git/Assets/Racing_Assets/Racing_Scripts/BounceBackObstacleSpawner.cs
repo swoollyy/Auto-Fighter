@@ -111,14 +111,17 @@ public class BounceBackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
     private void Update()
     {
-        if (!enableSpawning || bounceBackPrefab == null || trackGenerator == null || playerTransform == null)
-            return;
-
         if (_path.Count < 2 || _totalLength <= 0.01f)
             return;
 
         PruneDestroyed();
-        DespawnBehind(GetPlayerDistance());
+        if (playerTransform != null)
+            DespawnBehind(GetPlayerDistance());
+        else
+            DespawnBehind(0f);
+
+        if (!enableSpawning || bounceBackPrefab == null || trackGenerator == null || playerTransform == null)
+            return;
 
         if (_queueState.IsControlled)
         {
@@ -138,6 +141,9 @@ public class BounceBackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
         RebuildPath();
@@ -231,8 +237,19 @@ public class BounceBackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         List<int> remove = new();
         foreach (var kvp in _bySlot)
         {
+            if (kvp.Value == null)
+            {
+                remove.Add(kvp.Key);
+                continue;
+            }
+
             float dist = kvp.Key * obstacleSpacing;
-            if (dist < playerDist - 20f || kvp.Value == null)
+            var bounce = kvp.Value.GetComponent<TrackObstacleBounceBack>();
+            if (bounce != null)
+                dist = bounce.DistanceAlongTrack;
+
+            if (VoidWallWorldCull.ShouldDespawnAlong(dist, playerDist, 20f) ||
+                VoidWallWorldCull.HasWorldPassedDeathPoint(kvp.Value.transform.position))
                 remove.Add(kvp.Key);
         }
 

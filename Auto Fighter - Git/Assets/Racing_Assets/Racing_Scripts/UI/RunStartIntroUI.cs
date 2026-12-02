@@ -23,7 +23,7 @@ public class RunStartIntroUI : MonoBehaviour
     [Tooltip("How long the intro holds (unscaled seconds) before the player gets control.")]
     [SerializeField, Min(0.05f)] private float holdDuration = 2.2f;
     [SerializeField, Min(0f)] private float fadeInSeconds = 0.2f;
-    [Tooltip("UI fade + CRT blend back to gameplay Vintage TV defaults (unscaled seconds).")]
+    [Tooltip("UI fade + CRT blend from intro static into the live void-goo Vintage TV look (unscaled seconds).")]
     [SerializeField, Min(0f)] private float fadeOutSeconds = 1f;
 
     [Header("Run Count Display")]
@@ -62,6 +62,9 @@ public class RunStartIntroUI : MonoBehaviour
     public VintageTVLookSettings IntroTvLook => introTvLook;
 
     public float HoldDuration => holdDuration;
+
+    /// <summary>True from ShowIntroImmediate until the hold + CRT/UI fade-out finishes.</summary>
+    public bool IsPlaying => _playing;
 
     /// <summary>
     /// Clear any stuck in-progress intro so the next run can show DAY N again
@@ -111,8 +114,9 @@ public class RunStartIntroUI : MonoBehaviour
 
     /// <summary>
     /// After the iris has opened: keep the authored hold, then fade text + static out.
+    /// <paramref name="onAlmostFinished"/> fires when the hold ends and the fade-out begins.
     /// </summary>
-    public IEnumerator CoHoldAndFadeOut()
+    public IEnumerator CoHoldAndFadeOut(System.Action onAlmostFinished = null)
     {
         if (!_playing)
             yield break;
@@ -124,7 +128,9 @@ public class RunStartIntroUI : MonoBehaviour
             yield return null;
         }
 
-        // Blend CRT intro look → gameplay defaults in lockstep with the UI fade.
+        onAlmostFinished?.Invoke();
+
+        // Blend CRT intro look → live void-goo / gameplay CRT in lockstep with the UI fade.
         vintageTv?.EndIntroOverride(fadeOutSeconds);
 
         if (fadeOutSeconds > 0f)

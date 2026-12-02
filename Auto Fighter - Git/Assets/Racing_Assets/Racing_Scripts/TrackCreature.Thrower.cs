@@ -47,10 +47,34 @@ public partial class TrackCreature
         ClearThrowerPropRefs();
     }
 
+    private const float ThrowerMinPlayerProgress = 0.05f;
+
+    private bool ThrowerMayThrowAtPlayer()
+    {
+        if (spawner == null)
+            return false;
+        return spawner.GetPlayerNormalizedProgress() >= ThrowerMinPlayerProgress;
+    }
+
     protected void UpdateThrowerBehavior(float dt)
     {
         if (config == null || currentState == CreatureState.Dead)
             return;
+
+        if (!ThrowerMayThrowAtPlayer())
+        {
+            if (currentState == CreatureState.ApproachingProp
+                || currentState == CreatureState.Lifting
+                || currentState == CreatureState.Throwing)
+            {
+                ReleaseHeldThrowerProp();
+                ClearThrowerPropRefs();
+                SetState(CreatureState.Idle);
+            }
+
+            UpdateThrowerIdle(dt);
+            return;
+        }
 
         if (_throwerCooldownUntil > Time.time &&
             (currentState == CreatureState.Idle || currentState == CreatureState.Wandering))
@@ -198,6 +222,8 @@ public partial class TrackCreature
 
     private bool TryBeginThrowerApproach()
     {
+        if (!ThrowerMayThrowAtPlayer())
+            return false;
         if (playerTransform == null)
             return false;
         if (playerDistance > config.throwerMaxPlayerRange)
@@ -258,8 +284,15 @@ public partial class TrackCreature
 
         if (_throwerEnvSpawner == null)
             _throwerEnvSpawner = FindObjectOfType<TrackEnvironmentSpawner>();
-        if (_throwerEnvSpawner != null)
-            _throwerEnvSpawner.TryClaimInstance(_throwerProp.gameObject);
+        if (_throwerEnvSpawner != null &&
+            _throwerEnvSpawner.TryClaimInstance(_throwerProp.gameObject, out GameObject claimed) &&
+            claimed != null)
+            _throwerProp = claimed.transform;
+
+        TerrainEmbeddedAnchor.Release(_throwerProp);
+        PrepareThrowerPropForPhysics(_throwerProp);
+        _throwerPropRb = _throwerProp.GetComponent<Rigidbody>() ??
+                         _throwerProp.GetComponentInChildren<Rigidbody>();
 
         CacheAndDisableThrowerPropColliders();
 
@@ -323,6 +356,7 @@ public partial class TrackCreature
 
         Vector3 origin = _throwerProp.position;
         PredictThrowerImpact(origin, out Vector3 impact);
+        origin = PlaceThrowerPropForRelease(origin, impact);
         float flightTime = EstimateThrowerFlightTime(origin, impact);
         float telegraphRadius = EstimateThrowerTelegraphRadius(_throwerProp);
         SpawnThrowerLandingTelegraph(impact, telegraphRadius, flightTime);
@@ -330,21 +364,30 @@ public partial class TrackCreature
         _throwerProp.SetParent(null, true);
         RestoreThrowerPropColliders();
 
-        Vector3 velocity = ComputeThrowerBallisticVelocity(origin, impact);
+        // Aim the pivot above the road by the mesh overhang, so the visible prop
+        // meets the ground on the marker instead of stopping on a fat collider.
+        float visualDrop = GorillaThrownProp.VisualBottomDrop(_throwerProp);
+        Vector3 velocity = ComputeThrowerBallisticVelocity(origin, impact + Vector3.up * visualDrop);
 
         var thrown = _throwerProp.GetComponent<GorillaThrownProp>();
         if (thrown == null)
             thrown = _throwerProp.gameObject.AddComponent<GorillaThrownProp>();
 
+        int throwLayer = config.throwerThrownPropLayer;
+        int projectileLayer = LayerMask.NameToLayer("Projectile");
+        if (projectileLayer >= 0)
+            throwLayer = projectileLayer;
+
         thrown.Launch(
             velocity,
             config.throwerThrowSpin,
             config.throwerThrownPropLifetime,
-            config.throwerThrownPropLayer,
+            throwLayer,
             config.throwerThrownCrashSeverity,
             config.throwerThrownKnockbackForce,
             config.throwerThrownLift,
-            config.throwerThrownTorque);
+            config.throwerThrownTorque,
+            transform);
 
         ClearThrowerPropRefs();
         _throwerCooldownUntil = Time.time + Mathf.Max(0.1f, config.throwerThrowCooldown);
@@ -588,72 +631,25 @@ public partial class TrackCreature
 
     private void SpawnThrowerLandingTelegraph(Vector3 impactPos, float telegraphRadius, float flightTime)
     {
-        GameObject prefab = config != null ? config.throwerLandingTelegraphPrefab : null;
-        if (prefab == null)
-            return;
-
         impactPos = ProjectThrowerLandingToRoad(impactPos);
-        float holdSeconds = Mathf.Max(0.05f, flightTime - 0.05f);
-
-        GameObject tele = null;
-        bool pooled = ProjectilePool.Instance != null;
-        if (pooled)
-            tele = ProjectilePool.Instance.Get(prefab);
-        else
-            tele = Instantiate(prefab);
-
-        if (tele == null)
-            return;
-
-        tele.transform.position = impactPos;
-        tele.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-        tele.SetActive(true);
-
-        var decalTele = tele.GetComponent<URPDecalTelegraph>();
-        if (decalTele != null)
-        {
-            decalTele.SetWorldPose(impactPos);
-            decalTele.Play(
-                radius: telegraphRadius,
-                seconds: holdSeconds,
-                onComplete: () => ReturnThrowerTelegraph(prefab, tele, pooled));
-            return;
-        }
-
-        var gr = tele.GetComponent<GroundRing>();
-        if (gr != null)
-        {
-            gr.Play(
-                telegraphRadius,
-                onComplete: () => ReturnThrowerTelegraph(prefab, tele, pooled),
-                holdOverride: holdSeconds);
-            return;
-        }
-
-        StartCoroutine(ReturnThrowerTelegraphLater(prefab, tele, Mathf.Max(0.1f, holdSeconds), pooled));
-    }
-
-    private static void ReturnThrowerTelegraph(GameObject prefab, GameObject tele, bool pooled)
-    {
-        if (tele == null)
-            return;
-
-        if (pooled && prefab != null && ProjectilePool.Instance != null)
-            ProjectilePool.Instance.Return(prefab, tele);
-        else
-            Destroy(tele);
-    }
-
-    private IEnumerator ReturnThrowerTelegraphLater(GameObject prefab, GameObject tele, float delay, bool pooled)
-    {
-        yield return new WaitForSeconds(delay);
-        ReturnThrowerTelegraph(prefab, tele, pooled);
+        ThrownLandingCircle.Show(
+            impactPos,
+            telegraphRadius,
+            Mathf.Max(0.12f, flightTime),
+            new Color(1f, 1f, 1f, 0.4f),
+            Color.white);
     }
 
     private bool TryFindNearestThrowableProp(float radius, out Transform prop, out float distance)
     {
         prop = null;
         distance = float.MaxValue;
+
+        if (_throwerEnvSpawner == null)
+            _throwerEnvSpawner = FindObjectOfType<TrackEnvironmentSpawner>();
+        if (_throwerEnvSpawner != null &&
+            _throwerEnvSpawner.TryFindNearestRock(transform.position, radius, out prop, out distance))
+            return true;
 
         LayerMask mask = config.throwerObstacleLayers.value != 0
             ? config.throwerObstacleLayers
@@ -674,7 +670,7 @@ public partial class TrackCreature
             Collider col = _throwerPropBuffer[i];
             if (col == null || IsOwnObstacleCollider(col))
                 continue;
-            if (!IsThrowableEnvironmentProp(col, out Transform root))
+            if (!IsThrowableRockProp(col, out Transform root))
                 continue;
 
             Vector3 to = GetThrowerPropApproachPoint(root) - transform.position;
@@ -693,6 +689,72 @@ public partial class TrackCreature
         prop = best;
         distance = Mathf.Sqrt(bestSqr);
         return true;
+    }
+
+    private static bool IsThrowableRockProp(Collider col, out Transform root)
+    {
+        if (!IsThrowableEnvironmentProp(col, out root))
+            return false;
+        return IsRockProp(root);
+    }
+
+    private static bool IsRockProp(Transform root)
+    {
+        if (root == null)
+            return false;
+
+        var obstacle = root.GetComponentInParent<RacingObstacle>();
+        if (obstacle == null)
+            obstacle = root.GetComponentInChildren<RacingObstacle>();
+        if (obstacle != null)
+            return obstacle.Type == ObstacleTyping.Rock;
+
+        Transform walk = root;
+        for (int i = 0; i < 6 && walk != null; i++)
+        {
+            string n = walk.name;
+            if (n.IndexOf("tree", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (n.IndexOf("rock", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (walk.parent == null)
+                break;
+            walk = walk.parent;
+        }
+
+        return false;
+    }
+
+    private Vector3 PlaceThrowerPropForRelease(Vector3 origin, Vector3 impact)
+    {
+        Vector3 release = origin;
+        Vector3 toImpact = impact - origin;
+        toImpact.y = 0f;
+        if (toImpact.sqrMagnitude > 0.01f)
+            release += toImpact.normalized * 1.35f;
+        release.y = origin.y + 0.85f;
+        if (_throwerProp != null)
+            _throwerProp.position = release;
+        return release;
+    }
+
+    private static void PrepareThrowerPropForPhysics(Transform prop)
+    {
+        if (prop == null)
+            return;
+
+        Rigidbody[] rbs = prop.GetComponentsInChildren<Rigidbody>(true);
+        for (int i = 0; i < rbs.Length; i++)
+        {
+            Rigidbody rb = rbs[i];
+            if (rb == null)
+                continue;
+            rb.constraints = RigidbodyConstraints.None;
+            rb.isKinematic = true;
+            rb.useGravity = false;
+            rb.velocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+        }
     }
 
     private static bool IsThrowableEnvironmentProp(Collider col, out Transform root)

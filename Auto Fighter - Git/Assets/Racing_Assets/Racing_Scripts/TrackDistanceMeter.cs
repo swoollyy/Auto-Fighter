@@ -34,6 +34,7 @@ public class TrackDistanceMeter : MonoBehaviour
     private float _totalLength;
 
     public float DistanceAlongTrack { get; private set; }
+    public float TotalLength => _totalLength;
     public float Normalized => _totalLength > 0f ? DistanceAlongTrack / _totalLength : 0f;
 
     private Camera _cam;
@@ -108,15 +109,16 @@ public class TrackDistanceMeter : MonoBehaviour
 
         if (displayMode == DisplayMode.WorldDistance)
         {
-            int whole = Mathf.RoundToInt(dist);
-            if (showPercent && _totalLength > 0f)
+            if (showPercent)
             {
-                float pct = Normalized * 100f;
-                readout.text = $"Dist: {whole} {units} ({pct:0.#}%)";
+                int pct = 0;
+                if (_totalLength > 0f)
+                    pct = Mathf.Clamp(Mathf.FloorToInt(Normalized * 100f), 0, 100);
+                readout.text = $"{pct}%";
             }
             else
             {
-                readout.text = $"Dist: {whole} {units}";
+                readout.text = $"Dist: {Mathf.RoundToInt(dist)} {units}";
             }
         }
         else
@@ -159,5 +161,16 @@ public class TrackDistanceMeter : MonoBehaviour
         float baseDist = _cumLengths != null && bestIdx < _cumLengths.Length ? _cumLengths[bestIdx] : 0f;
         float segLen = Vector3.Distance(_path[bestIdx], _path[bestIdx + 1]);
         return Mathf.Clamp(baseDist + segLen * bestT, 0f, _totalLength);
+    }
+
+    public bool TrySample(float distanceAlongTrack, out Vector3 position, out Vector3 forward)
+    {
+        position = Vector3.zero;
+        forward = Vector3.forward;
+        if (_path.Count < 2 || _totalLength <= 1e-4f)
+            return false;
+
+        TrackPathSampling.SampleAlongPath(_path, _cumLengths, _totalLength, distanceAlongTrack, out position, out forward);
+        return true;
     }
 }

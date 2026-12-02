@@ -116,6 +116,7 @@ public class CoinCollectingFriend : MonoBehaviour
         if (Vector3.Distance(transform.position, playerPos) <= deliverDistance)
         {
             _targetCoin.SetCarriedState(false, null);
+            // TryCollect applies Raw Coin Value, Double Value, and this compadre's coin boost.
             _targetCoin.TryCollect(playerCar, _deliveryValueBonus);
             ClearTargetAndStartCooldown();
         }

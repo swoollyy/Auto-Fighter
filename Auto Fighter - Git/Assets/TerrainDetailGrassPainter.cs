@@ -17,13 +17,13 @@ public sealed class TerrainDetailGrassPainter : MonoBehaviour
     [Header("Road mask")]
     [Tooltip("Extra grass-free shoulder beyond the road mesh, in meters. 0 = grass at the asphalt edge. In Play Mode this recuts terrain grass as soon as you change it (after a track exists).")]
     [SerializeField, Min(0f)] private float roadClearPaddingMeters = 1f;
-    [SerializeField, Min(64)] private int maskResolution = 2048;
+    [SerializeField, Min(64)] private int maskResolution = 1024;
     [SerializeField, Min(0.15f)] private float metersPerTexel = 0.35f;
-    [SerializeField] private bool debugLogBounds = true;
+    [SerializeField] private bool debugLogBounds = false;
 
     [Header("Visibility")]
     [Tooltip("How far from the camera terrain grass blades stay visible (meters). Unity default is 80.")]
-    [SerializeField, Min(20f)] private float detailDrawDistance = 220f;
+    [SerializeField, Min(20f)] private float detailDrawDistance = 80f;
 
     private readonly List<Vector3> _path = new List<Vector3>(2048);
     private Texture2D _mask;
@@ -47,12 +47,28 @@ public sealed class TerrainDetailGrassPainter : MonoBehaviour
         ApplyDetailDrawDistance();
     }
 
+    private void OnDisable()
+    {
+        ApplyDisabledState();
+    }
+
+    /// <summary>
+    /// Honors a disabled component: skip road-clip work and hide authored terrain grass
+    /// so FPS tests are not still paying for grass after the checkbox is unchecked.
+    /// </summary>
+    public void ApplyDisabledState()
+    {
+        ClearMask();
+        _lastGen = null;
+        _rebakeAt = -1f;
+        if (Application.isPlaying)
+            SetAllTerrainDetailDistance(0f);
+    }
+
     private void LateUpdate()
     {
-        if (_clipOn && _mask != null)
-            ApplyGlobals();
-
-        ApplyDetailDrawDistance();
+        if (!isActiveAndEnabled)
+            return;
 
         if (_lastGen == null || !_lastGen.LastGenerateSucceeded)
             return;
@@ -74,7 +90,7 @@ public sealed class TerrainDetailGrassPainter : MonoBehaviour
             _terrainSculpt = GetComponent<TerrainAroundFlatRoad>();
         if (_terrainSculpt == null)
             _terrainSculpt = FindObjectOfType<TerrainAroundFlatRoad>();
-        if (_terrainSculpt != null)
+        if (_terrainSculpt != null && _terrainSculpt.isActiveAndEnabled)
             _terrainSculpt.RecutGrassAlongRoad(gen, RoadClearPaddingMeters);
     }
 
@@ -90,6 +106,12 @@ public sealed class TerrainDetailGrassPainter : MonoBehaviour
 
     public void PaintNow(ProceduralTrackGenerator gen)
     {
+        if (!isActiveAndEnabled)
+        {
+            ApplyDisabledState();
+            return;
+        }
+
         IEnumerator e = CoPaint(gen);
         while (e.MoveNext()) { }
     }
@@ -97,6 +119,12 @@ public sealed class TerrainDetailGrassPainter : MonoBehaviour
     public IEnumerator CoPaint(ProceduralTrackGenerator gen)
     {
         LastPaintedTerrainCount = 0;
+        if (!isActiveAndEnabled)
+        {
+            ApplyDisabledState();
+            yield break;
+        }
+
         MarkSettingsApplied();
         _lastGen = gen;
         _rebakeAt = -1f;
@@ -147,7 +175,11 @@ public sealed class TerrainDetailGrassPainter : MonoBehaviour
 
     private void ApplyDetailDrawDistance()
     {
-        float dist = Mathf.Max(20f, detailDrawDistance);
+        SetAllTerrainDetailDistance(Mathf.Max(20f, detailDrawDistance));
+    }
+
+    private static void SetAllTerrainDetailDistance(float dist)
+    {
         Terrain[] terrains = Terrain.activeTerrains;
         if (terrains == null) return;
 

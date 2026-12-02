@@ -17,7 +17,7 @@ MonoBehaviour:
   dayLimit: 50
   targetProgress: 1
   restrictSkillsToAllowlist: 1
-  allowedSkills: 1500000011000000130000001b000000050000002b000000cc100000e0100000d6100000ea100000f41000002900000062110000c0120000190000002d0000003200000004100000241300002e00000030000000
+  allowedSkills: 1500000011000000130000001b000000050000002b000000cc100000e0100000d6100000ea100000f41000002900000062110000c0120000190000002d0000003200000004100000241300002e000000300000002e13000038130000421300004c130000
   track:
     overrideTrack: 1
     segmentPrefab: {fileID: 3253188342474316155, guid: 4aed576c96eef9c4a94e354456d9171c, type: 3}
@@ -26,11 +26,11 @@ MonoBehaviour:
     segmentLength: 10
     minTurnAngle: 35
     startMaxTurnAngle: 40
-    endMaxTurnAngle: 129.4
-    startTurnChance: 0.9
-    endTurnChance: 0.926
-    maxWiggleAngle: 6.2
-    wiggleOverDistance: 0.387
+    endMaxTurnAngle: 60
+    startTurnChance: 0.6
+    endTurnChance: 0.8
+    maxWiggleAngle: 3
+    wiggleOverDistance: 0.272
     useAvoidance: 1
     avoidanceRadius: 10
     avoidanceStrength: 1.601
@@ -41,7 +41,7 @@ MonoBehaviour:
     useRandomSeed: 1
     fixedSeed: 12345
     generateRoadMesh: 1
-    roadWidth: 7
+    roadWidth: 8
     roadMaterial: {fileID: 2100000, guid: 99e3eb38076101f41ad5d0f37f41add5, type: 2}
     uvTiling: 0.08
     useSmoothing: 1
@@ -78,7 +78,7 @@ MonoBehaviour:
       startAtNormalizedDist: 0.03
       fullWeightNormalizedDist: 0.5
       stopAtNormalizedDist: 1
-      extraHeightOffset: 0
+      extraGroundPadding: 0
       extraLateralPadding: 0
     - id: Tree
       prefab: {fileID: 1017487939514071282, guid: 06918e1f8e9dfb944a50a17a37a0e762, type: 3}
@@ -86,7 +86,7 @@ MonoBehaviour:
       startAtNormalizedDist: 0.03
       fullWeightNormalizedDist: 0.5
       stopAtNormalizedDist: 1
-      extraHeightOffset: 0
+      extraGroundPadding: 0
       extraLateralPadding: 0
     - id: Shuttle Track Obstacle
       prefab: {fileID: 3874382558013832276, guid: e3aa57bd188158e42aaccad15940ef1e, type: 3}
@@ -94,35 +94,35 @@ MonoBehaviour:
       startAtNormalizedDist: 0.05
       fullWeightNormalizedDist: 0.6
       stopAtNormalizedDist: 1
-      extraHeightOffset: 0
+      extraGroundPadding: 0
       extraLateralPadding: 0
     - id: Boost Ramp
       prefab: {fileID: 8764533053249983857, guid: 6cfb3c094df66fe4a8a8c353dac22e76, type: 3}
-      baseWeight: 1
+      baseWeight: 1.3
       startAtNormalizedDist: 0.1
       fullWeightNormalizedDist: 0.5
       stopAtNormalizedDist: 1
-      extraHeightOffset: -0.5
+      extraGroundPadding: -0.5
       extraLateralPadding: 0
     - id: Boost Pad
       prefab: {fileID: 8764533053249983857, guid: 1d5d1f27377d49c49ac716ef8fb39305, type: 3}
-      baseWeight: 1.2
+      baseWeight: 1.5
       startAtNormalizedDist: 0.05
       fullWeightNormalizedDist: 0.5
       stopAtNormalizedDist: 1
-      extraHeightOffset: 0
+      extraGroundPadding: 0
       extraLateralPadding: 0
     - id: Track Shooter
       prefab: {fileID: 8446397723576863354, guid: 8d36c50c36a1f8b42a807941a19e8ef9, type: 3}
-      baseWeight: 1
-      startAtNormalizedDist: 0.4
-      fullWeightNormalizedDist: 0.8
+      baseWeight: 1.4
+      startAtNormalizedDist: 0.3
+      fullWeightNormalizedDist: 0.7
       stopAtNormalizedDist: 1
-      extraHeightOffset: 0
+      extraGroundPadding: 0
       extraLateralPadding: 0
     useSmoothing: 1
     smoothingSubdivisionsPerSegment: 6
-    obstacleSpacingByProgress: {x: 20, y: 10}
+    obstacleSpacingByProgress: {x: 30, y: 20}
     maxActiveObstacles: 180
     minSpawnDistanceAhead: 80
     maxSpawnDistanceAhead: 280
@@ -132,6 +132,7 @@ MonoBehaviour:
     spawnChanceByProgress: {x: 0.18, y: 0.35}
     lateralFraction: 0.969
     edgeInnerMargin: 0.5
+    treeSpawnScale: 0.7
     stabilizeRigidbodiesOnSpawn: 1
     spawnKinematicDuration: 2
     disableGravityWhileKinematic: 1
@@ -247,6 +248,7 @@ MonoBehaviour:
       impactKnockbackForce: 12
       impactLift: 3
       impactTorque: 6
+      softCrashShoveSpeed: 16
       bullRushImpactMultiplier: 1.5
       despawnAfterHit: 1
       despawnDelay: 0.3
@@ -287,7 +289,7 @@ MonoBehaviour:
     - id: Critter
       prefab: {fileID: 3874382558013832276, guid: 0155c824ac4d4954d8bded107f8521be, type: 3}
       behaviorType: 1
-      baseWeight: 0.5
+      baseWeight: 0.2
       startAtNormalizedDist: 0.2
       fullWeightNormalizedDist: 0.4
       stopAtNormalizedDist: 1
@@ -314,14 +316,14 @@ MonoBehaviour:
       passiveIdleBugDirectionChangeInterval: 12.89
       passiveIdleBugLateralRadius: 2.64
       passiveIdleBugForwardRadius: 1.84
-      scaredDetectionRadius: 12
-      scaredBaseFleeSpeed: 8
-      scaredMaxFleeSpeed: 15
-      scaredSpeedBuildupRate: 0.8
+      scaredDetectionRadius: 12.5
+      scaredBaseFleeSpeed: 19
+      scaredMaxFleeSpeed: 23
+      scaredSpeedBuildupRate: 3.2
       scaredMaxOffRoadDistance: 23
-      scaredPlayerTrackRunSpeed: 12
+      scaredPlayerTrackRunSpeed: 18
       scaredTrackRunAwayFromPlayer: 0.85
-      scaredTrackRunAwayMaxAngle: 11.3
+      scaredTrackRunAwayMaxAngle: 15.6
       scaredTrackRunHeadingVariance: 10
       scaredTrackRunHeadingChangeInterval: 0.4
       scaredIdleUseBugMovement: 1
@@ -330,11 +332,11 @@ MonoBehaviour:
       scaredIdleBugLateralRadius: 10
       scaredIdleBugForwardRadius: 10
       scaredFleeFromAggressive: 1
-      scaredAggressiveDetectRadius: 3.1
-      scaredAggressiveLoseFearDistance: 7.95
+      scaredAggressiveDetectRadius: 3.875
+      scaredAggressiveLoseFearDistance: 9.9375
       scaredAggressiveFleeSpeedMultiplier: 1.46
       scaredFleeFromNpcTraffic: 1
-      scaredNpcTrafficDetectRadius: 2.1
+      scaredNpcTrafficDetectRadius: 2.625
       scaredHuntPassiveCreatures: 1
       scaredHuntPassiveRadius: 8
       scaredPassiveHuntLoseDistance: 13.6
@@ -377,6 +379,7 @@ MonoBehaviour:
       impactKnockbackForce: 12
       impactLift: 3
       impactTorque: 6
+      softCrashShoveSpeed: 16
       bullRushImpactMultiplier: 1.5
       despawnAfterHit: 1
       despawnDelay: 0.3
@@ -476,23 +479,23 @@ MonoBehaviour:
       aggressiveIdleBugLateralRadius: 13.3
       aggressiveIdleBugForwardRadius: 12.9
       aggressiveHuntScaredCreatures: 1
-      aggressiveHuntRadius: 8
+      aggressiveHuntRadius: 13
       aggressiveHuntSpeedMultiplier: 1.3
       aggressiveHuntNpcTraffic: 1
-      aggressiveNpcTrafficDetectRadius: 6
-      aggressiveDetectionRadius: 6
-      aggressiveChargeSpeed: 4.43
+      aggressiveNpcTrafficDetectRadius: 11
+      aggressiveDetectionRadius: 11
+      aggressiveChargeSpeed: 9
       aggressiveMaxOffTrackDistance: 50
       aggressiveCrushMassThreshold: 24.54
       useBullRush: 1
-      bullRushChargeUpDuration: 0.6
-      bullRushSpeedMultiplier: 2.03
-      bullRushDuration: 5.84
-      bullRushMaxSteerRate: 0.8
-      bullRushOvershootDistance: 21.1
+      bullRushChargeUpDuration: 0.3
+      bullRushSpeedMultiplier: 2
+      bullRushDuration: 7.7
+      bullRushMaxSteerRate: 1.5
+      bullRushOvershootDistance: 14
       bullRushCooldown: 5
       bullRushObstaclePushEnabled: 1
-      bullRushObstaclePushVelocityChange: 7
+      bullRushObstaclePushVelocityChange: 12
       bullRushObstaclePushSpeedScale: 0.22
       bullRushObstaclePushMaxVelocityChange: 28
       bullRushObstacleMaxPushMass: 900
@@ -507,6 +510,7 @@ MonoBehaviour:
       impactKnockbackForce: 12
       impactLift: 3
       impactTorque: 6
+      softCrashShoveSpeed: 16
       bullRushImpactMultiplier: 1.14
       despawnAfterHit: 0
       despawnDelay: 0.7
@@ -637,6 +641,7 @@ MonoBehaviour:
       impactKnockbackForce: 10
       impactLift: 2.5
       impactTorque: 5
+      softCrashShoveSpeed: 16
       bullRushImpactMultiplier: 1
       despawnAfterHit: 0
       despawnDelay: 0.3
@@ -677,9 +682,9 @@ MonoBehaviour:
     useSmoothing: 1
     smoothingSubdivisionsPerSegment: 6
     creatureSpacing: 45
-    maxActiveCreatures: 12
-    minSpawnDistanceAhead: 5
-    maxSpawnDistanceAhead: 70
+    maxActiveCreatures: 2
+    minSpawnDistanceAhead: 70
+    maxSpawnDistanceAhead: 140
     initialPreSpawnDistance: 70
     despawnBehindDistance: 20
     distanceJitter: 6
@@ -817,7 +822,7 @@ MonoBehaviour:
     spawnEnableProgress: 0.15
     minSpawnCooldown: 3
     spawnCooldownRandomRange: {x: 0.85, y: 1.15}
-    baseProjectileSpeed: 6
+    baseProjectileSpeed: 7
     flightTimeClamp: {x: 0.55, y: 2.75}
     meteorSpawnHeight: 34
     meteorHorizontalOffset: 14
@@ -835,7 +840,7 @@ MonoBehaviour:
     lateralJitter: 2.63
     forwardJitter: 0
     destroyReward: 12
-    accuracyByProgress: {x: 0.8, y: 1}
+    accuracyByProgress: {x: 0.9, y: 1}
     maxMissLateral: 4
     maxMissForward: 3
     explosionChanceByProgress: {x: 0.1, y: 0.4}
@@ -873,7 +878,7 @@ MonoBehaviour:
     minLeadDistance: 5
     maxLeadDistance: 29
     maxCurvatureHorizonScale: 0.65
-    crossSpeedRange: {x: 6, y: 14}
+    crossSpeedRange: {x: 6, y: 11}
     crossSpeedMulByProgress: {x: 1, y: 1}
     obstacleScaleRange: {x: 2, y: 2.7}
     sizeMulByProgress: {x: 1, y: 1}
@@ -955,9 +960,9 @@ MonoBehaviour:
     loop: 1
     startDelay: 4
     intervalSeconds: 4
-    intervalJitter: {x: 0.5, y: 1}
+    intervalJitter: {x: 1, y: 1.5}
     scaleJitterByProgress: 1
-    intervalJitterAtFullProgress: {x: 1, y: 2}
+    intervalJitterAtFullProgress: {x: 0.75, y: 1}
     failedSpawnRetryDelay: 0.35
     waveStaggerSeconds: 0.15
     minNormalizedProgress: 0

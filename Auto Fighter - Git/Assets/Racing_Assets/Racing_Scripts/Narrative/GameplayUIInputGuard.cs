@@ -10,7 +10,7 @@ public static class GameplayUIInputGuard
     public static bool IsDialogueBlockingGameplayUi =>
         DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying;
 
-    /// <summary>True while a tutorial spotlight is forcing a single UI target click.</summary>
+    /// <summary>True while a tutorial spotlight is forcing a single UI target hover or view-only callout.</summary>
     public static bool IsTutorialHighlightActive { get; set; }
 
     /// <summary>Dialogue or tutorial highlight is blocking normal skill-tree chrome / pan.</summary>

@@ -51,10 +51,10 @@ public class CrossTrackObstacle : MonoBehaviour
 
     [Header("Screen Shake")]
     [SerializeField] private bool enableScreenShake = true;
-    [SerializeField] private float shakeIntensity = 0.18f;
-    [SerializeField] private float shakeFrequency = 22f;
-    [SerializeField] private float shakeMaxDistance = 35f;
-    [SerializeField] private float shakeFullIntensityDistance = 6f;
+    [SerializeField] private float shakeIntensity = 0.58f;
+    [SerializeField] private float shakeFrequency = 20f;
+    [SerializeField] private float shakeMaxDistance = 22f;
+    [SerializeField] private float shakeFullIntensityDistance = 4.5f;
 
     [Header("Physics")]
     [Tooltip("Rigidbody mass for this mover (crash severity / physics). No scale-based curve.")]
@@ -359,6 +359,14 @@ public class CrossTrackObstacle : MonoBehaviour
         if (!_initialized || _convertedToPhysics)
         {
             SnapTravelFxOff();
+            if (_convertedToPhysics && VoidWallWorldCull.HasWorldPassedDeathPoint(transform.position))
+                Destroy(gameObject);
+            return;
+        }
+
+        if (VoidWallWorldCull.HasWorldPassedDeathPoint(transform.position))
+        {
+            Destroy(gameObject);
             return;
         }
 
@@ -636,6 +644,18 @@ public class CrossTrackObstacle : MonoBehaviour
         if (IsColliderOnActivePlayerCar(other))
             return;
 
+        if (TreeHitReactions.IsTree(other))
+        {
+            TreeHitReactions.TryBeginTreeFallFromHit(
+                other,
+                GetComponent<Collider>(),
+                transform.position,
+                _lastVelocity,
+                Mathf.Max(_lastVelocity.magnitude, 4f));
+            TryBoostSpeedOnHit();
+            return;
+        }
+
         var npc = other.GetComponentInParent<NPCTrafficCar>();
         if (npc != null)
         {
@@ -667,6 +687,35 @@ public class CrossTrackObstacle : MonoBehaviour
 
             shuttle.ApplyCrossTrackRamFromCross(this, collision);
             TryBoostSpeedOnHit();
+            return;
+        }
+
+        var bounceBack = other.GetComponentInParent<TrackObstacleBounceBack>();
+        if (bounceBack != null)
+        {
+            if (bounceBack.ApplyCrossTrackHit(this))
+            {
+                if (RacingObstacleCollisionPopups.IsObstacleBuddy(other))
+                {
+                    float relForPopup = _lastVelocity.magnitude;
+                    if (collision != null && collision.relativeVelocity.sqrMagnitude > 0.01f)
+                        relForPopup = collision.relativeVelocity.magnitude;
+
+                    RacingObstacleCollisionPopups.TrySpawnObstacleClash(
+                        transform.root,
+                        other.transform.root,
+                        collision,
+                        other,
+                        relForPopup,
+                        crossClashMinRelativeSpeed,
+                        crossClashPopupHeight,
+                        crossClashPairCooldown,
+                        enableCrossClashCrashPopup);
+                }
+
+                TryBoostSpeedOnHit();
+            }
+
             return;
         }
 
@@ -1241,6 +1290,22 @@ public class CrossTrackObstacle : MonoBehaviour
     /// <summary>
     /// Heavy hit from a rolling log — break scripted cross motion and launch with explosion rules.
     /// </summary>
+    /// <summary>
+    /// Tree hit — leave the scripted path and get a light knock-away.
+    /// </summary>
+    public void ApplyTreeHit(Vector3 awayFromTree, float relativeSpeed)
+    {
+        if (_convertedToPhysics) return;
+
+        Vector3 d = awayFromTree;
+        d.y = 0f;
+        if (d.sqrMagnitude < 1e-6f)
+            d = _lastVelocity.sqrMagnitude > 1e-4f ? -_lastVelocity.normalized : -transform.forward;
+        d.Normalize();
+
+        ConvertToPhysicsWithExplosion(-d, explosionForceBase * 0.38f, Mathf.Max(relativeSpeed, 3f));
+    }
+
     public void ApplyRollingLogRam(Vector3 fromLogPlanarDirection, float relativeSpeed)
     {
         if (_convertedToPhysics) return;

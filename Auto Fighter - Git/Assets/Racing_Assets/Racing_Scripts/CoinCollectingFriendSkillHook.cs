@@ -25,7 +25,6 @@ public sealed class CoinCollectingFriendSkillHook : MonoBehaviour
     [SerializeField] private SkillType valueBonusSkill = SkillType.CoinFriendValue_Add;
 
     private RacingSkillTreeManager _mgr;
-    private RacingQuestUnlockManager _questMgr;
 
     private void Reset()
     {
@@ -42,16 +41,10 @@ public sealed class CoinCollectingFriendSkillHook : MonoBehaviour
     private void OnEnable()
     {
         _mgr = RacingSkillTreeManager.Instance;
-        _questMgr = RacingQuestUnlockManager.Instance;
         if (_mgr != null)
         {
             _mgr.OnLevelChanged += HandleSkillChanged;
             _mgr.OnSkillsReset += HandleSkillsReset;
-        }
-        if (_questMgr != null)
-        {
-            _questMgr.OnQuestUnlocked += HandleQuestUnlocked;
-            _questMgr.OnInventoryChanged += HandleInventoryChanged;
         }
 
         Apply();
@@ -64,17 +57,10 @@ public sealed class CoinCollectingFriendSkillHook : MonoBehaviour
             _mgr.OnLevelChanged -= HandleSkillChanged;
             _mgr.OnSkillsReset -= HandleSkillsReset;
         }
-        if (_questMgr != null)
-        {
-            _questMgr.OnQuestUnlocked -= HandleQuestUnlocked;
-            _questMgr.OnInventoryChanged -= HandleInventoryChanged;
-        }
     }
 
     private void HandleSkillChanged(SkillType _, int __) => Apply();
     private void HandleSkillsReset() => Apply();
-    private void HandleQuestUnlocked(RacingQuestType _) => Apply();
-    private void HandleInventoryChanged() => Apply();
 
     private void Apply()
     {
@@ -83,10 +69,6 @@ public sealed class CoinCollectingFriendSkillHook : MonoBehaviour
         bool unlocked = true;
         if (useUnlockSkill)
             unlocked = _mgr != null && _mgr.GetLevel(unlockSkill) > 0;
-
-        // Run-time activation is inventory-driven: node purchased + equipped in active slot.
-        if (unlocked)
-            unlocked = _questMgr != null && _questMgr.IsItemEquipped(RacingQuestRunItem.CoinFriend);
 
         CarController runtimeCar = ResolveRuntimeCar();
         bool canRunFriend = unlocked && runtimeCar != null;

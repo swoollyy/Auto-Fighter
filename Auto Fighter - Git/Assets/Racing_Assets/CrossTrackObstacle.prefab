@@ -313,10 +313,10 @@ MonoBehaviour:
   drawPathGizmos: 1
   debugPathLoss: 0
   enableScreenShake: 1
-  shakeIntensity: 0.1
-  shakeFrequency: 6
-  shakeMaxDistance: 14
-  shakeFullIntensityDistance: 3
+  shakeIntensity: 0.35
+  shakeFrequency: 20
+  shakeMaxDistance: 17
+  shakeFullIntensityDistance: 4.5
   obstacleMass: 12
   reactLayers:
     serializedVersion: 2

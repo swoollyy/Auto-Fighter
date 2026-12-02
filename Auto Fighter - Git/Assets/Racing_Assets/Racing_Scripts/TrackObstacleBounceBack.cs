@@ -8,7 +8,7 @@ using UnityEngine;
 /// AAA version:
 /// - Kinematic RB + non-trigger collider => real collisions (can land on other obstacles).
 /// - DOTween drives bounce progress in <b>Fixed</b> update so it stays in lockstep with MovePosition (Update-loop tweens cause huge per-step teleports and phantom hits).
-/// - Always follows track path (cannot be pushed off path), but pushes OTHER obstacles on impact.
+/// - Follows the track path until a cross obstacle hits it, which launches it with physics.
 /// - Car hit triggers full crash sim via OnCollisionEnter when impact speed meets the car's Min Impact Speed (frozen or bouncing).
 /// </summary>
 [RequireComponent(typeof(Collider))]
@@ -93,6 +93,29 @@ public class TrackObstacleBounceBack : MonoBehaviour
 
     private bool _forcefieldDetached;
 
+    [Header("Frog Animation")]
+    [Tooltip("frogAnim. Stand plays while waiting. Run plays during the hop. Leave empty to use whatever controller is already on the frog.")]
+    [SerializeField] private RuntimeAnimatorController frogController;
+    [SerializeField] private Avatar frogAvatar;
+    [SerializeField] private string runningBool = "Running";
+
+    [Header("Screen Shake")]
+    [SerializeField] private bool enableScreenShake = true;
+    [Tooltip("Rumble while it sits between hops, so a nearby one feels armed.")]
+    [SerializeField] private float idleShakeIntensity = 0.22f;
+    [SerializeField] private float idleShakeFrequency = 11f;
+    [Tooltip("Rumble for the whole hop, while it is coming at the car.")]
+    [SerializeField] private float airShakeIntensity = 0.44f;
+    [SerializeField] private float airShakeFrequency = 18f;
+    [SerializeField] private float launchShakeIntensity = 0.68f;
+    [SerializeField] private float launchShakeFrequency = 28f;
+    [SerializeField] private float launchShakeHold = 0.16f;
+    [SerializeField] private float landShakeIntensity = 0.82f;
+    [SerializeField] private float landShakeFrequency = 32f;
+    [SerializeField] private float landShakeHold = 0.24f;
+    [SerializeField] private float shakeMaxDistance = 22f;
+    [SerializeField] private float shakeFullIntensityDistance = 4.5f;
+
     [Header("Landing Settle (Fix Shake)")]
     [SerializeField, Min(0f), Tooltip("Time in seconds to let physics settle after landing before freezing.")]
     private float landingSettleTime = 0.06f;
@@ -103,6 +126,14 @@ public class TrackObstacleBounceBack : MonoBehaviour
     private float _settleUntil;
     private bool _isSettling;
 
+
+    [Header("Cross-track hit")]
+    [Tooltip("Upward speed as a fraction of the cross obstacle's speed. Keeps the hop short.")]
+    [SerializeField, Range(0.05f, 0.8f)] private float crossHitUpSpeedFraction = 0.34f;
+    [Tooltip("Clamp on the hop (m/s) so a fast cross pops this into the air without flinging it across the track.")]
+    [SerializeField] private Vector2 crossHitUpSpeedClamp = new Vector2(2f, 4.2f);
+    [Tooltip("Tumble (radians/sec) per m/s of cross speed.")]
+    [SerializeField, Min(0f)] private float crossHitSpinPerSpeed = 0.45f;
 
     [Header("Obstacle Reactions")]
     [SerializeField] private bool reactToOtherObstacles = true;
@@ -169,6 +200,8 @@ public class TrackObstacleBounceBack : MonoBehaviour
     private float _dist;
     private float _lateralOffset;
 
+    public float DistanceAlongTrack => _dist;
+
 
     private Rigidbody _rb;
     private Collider _col;
@@ -203,6 +236,16 @@ public class TrackObstacleBounceBack : MonoBehaviour
     // gating
     private float _nextAllowedCarHitTime;
     private float _nextAllowedObstacleImpulseTime;
+
+    private static readonly int StandStateHash = Animator.StringToHash("Stand");
+    private static readonly int RunStateHash = Animator.StringToHash("Run");
+
+    private Animator _frogAnim;
+    private int _runningHash;
+    private bool _frogAnimReady;
+    private bool _hasRunningParam;
+    private bool _frogRunning;
+    private bool _frogRunningKnown;
 
     // for impact velocity
     private Vector3 _prevPos;
@@ -267,7 +310,19 @@ public class TrackObstacleBounceBack : MonoBehaviour
         if (!InitializeIfNeeded())
             return;
 
-        if (_forcefieldDetached) return;
+        if (HasPassedVoidWall())
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        if (_forcefieldDetached)
+        {
+            SyncFrogAnim();
+            return;
+        }
+
+        SyncFrogAnim();
 
         float dt = Time.fixedDeltaTime;
 
@@ -295,6 +350,7 @@ public class TrackObstacleBounceBack : MonoBehaviour
                 _rb.angularVelocity = Vector3.zero;
                 _rb.MovePosition(_frozenPos);
                 _rb.MoveRotation(_frozenRot);
+                RequestThreatShake(idleShakeIntensity, idleShakeFrequency);
                 return;
             }
 
@@ -304,6 +360,7 @@ public class TrackObstacleBounceBack : MonoBehaviour
         }
 
         // Bouncing
+        RequestThreatShake(airShakeIntensity, airShakeFrequency);
         float t01 = Mathf.Clamp01(_bounceT);
 
         float distNow = Mathf.Lerp(_bounceStartDist, _bounceEndDist, t01);
@@ -423,6 +480,7 @@ public class TrackObstacleBounceBack : MonoBehaviour
         _frozenRot = snapRot;
 
         _state = State.FrozenCooldown;
+        SyncFrogAnim();
 
         // Randomize initial cooldown so obstacles don't all bounce in sync
         float now = useUnscaledTime ? Time.unscaledTime : Time.time;
@@ -452,6 +510,7 @@ public class TrackObstacleBounceBack : MonoBehaviour
 
 
         _state = State.Bouncing;
+        SyncFrogAnim();
         SetJumpColliderActive(true);
 
         _bounceStartDist = _dist;
@@ -494,6 +553,7 @@ public class TrackObstacleBounceBack : MonoBehaviour
         // show for (almost) the bounce duration
         float holdSeconds = Mathf.Max(0.05f, bounceDuration - 0.02f);
         SpawnLandingTelegraph(landingPoint, holdSeconds);
+        RequestThreatShake(launchShakeIntensity, launchShakeFrequency, launchShakeHold);
 
 
         _bounceTween?.Kill();
@@ -542,8 +602,164 @@ public class TrackObstacleBounceBack : MonoBehaviour
         _rb.rotation = _frozenRot;
 
         _state = State.FrozenCooldown;
+        SyncFrogAnim();
         _frozenUntil = now + bounceCooldown;
+        RequestThreatShake(landShakeIntensity, landShakeFrequency, landShakeHold);
+    }
 
+    /// <summary>
+    /// Stand while waiting between hops. Run while the bounce is in the air.
+    /// </summary>
+    private void SyncFrogAnim()
+    {
+        if (!_frogAnimReady)
+            BindFrogAnim();
+
+        if (_frogAnim == null || !_frogAnim.isActiveAndEnabled)
+            return;
+
+        bool running = _state == State.Bouncing && !_forcefieldDetached;
+        if (_hasRunningParam)
+            _frogAnim.SetBool(_runningHash, running);
+
+        if (_frogRunningKnown && _frogRunning == running)
+            return;
+
+        _frogRunning = running;
+        _frogRunningKnown = true;
+        _frogAnim.Play(running ? RunStateHash : StandStateHash, 0, 0f);
+    }
+
+    private void BindFrogAnim()
+    {
+        Transform rig = FindFrogRig();
+        Animator[] animators = GetComponentsInChildren<Animator>(true);
+
+        Animator source = null;
+        for (int i = 0; i < animators.Length; i++)
+        {
+            if (animators[i] != null && animators[i].runtimeAnimatorController != null)
+            {
+                source = animators[i];
+                break;
+            }
+        }
+
+        if (source == null && animators.Length > 0)
+            source = animators[0];
+        if (rig == null && source != null)
+            rig = source.transform;
+        if (rig == null)
+            return;
+
+        Animator anim = rig.GetComponent<Animator>();
+        if (anim == null)
+            anim = rig.gameObject.AddComponent<Animator>();
+
+        RuntimeAnimatorController controller = anim.runtimeAnimatorController;
+        if (controller == null && source != null)
+            controller = source.runtimeAnimatorController;
+        if (controller == null)
+            controller = frogController;
+        if (controller != null)
+            anim.runtimeAnimatorController = controller;
+
+        Avatar avatar = anim.avatar != null ? anim.avatar : frogAvatar;
+        if (avatar == null && source != null)
+            avatar = source.avatar;
+#if UNITY_EDITOR
+        if (avatar == null)
+            avatar = LoadFrogAvatar();
+#endif
+        if (avatar != null)
+            anim.avatar = avatar;
+
+        anim.applyRootMotion = false;
+        anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        anim.enabled = true;
+
+        for (int i = 0; i < animators.Length; i++)
+        {
+            if (animators[i] != null && animators[i] != anim)
+                animators[i].enabled = false;
+        }
+
+        if (anim.runtimeAnimatorController == null)
+            return;
+
+        anim.Rebind();
+        anim.Update(0f);
+
+        _frogAnim = anim;
+        _runningHash = Animator.StringToHash(string.IsNullOrEmpty(runningBool) ? "Running" : runningBool);
+        _hasRunningParam = false;
+        AnimatorControllerParameter[] parameters = anim.parameters;
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            if (parameters[i].nameHash == _runningHash
+                && parameters[i].type == AnimatorControllerParameterType.Bool)
+            {
+                _hasRunningParam = true;
+                break;
+            }
+        }
+
+        _frogAnimReady = true;
+        _frogRunningKnown = false;
+    }
+
+    private Transform FindFrogRig()
+    {
+        for (int i = 0; i < transform.childCount; i++)
+        {
+            Transform child = transform.GetChild(i);
+            if (child.name == "Frog")
+                return child;
+        }
+
+        SkinnedMeshRenderer[] skins = GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        for (int i = 0; i < skins.Length; i++)
+        {
+            if (skins[i] == null || skins[i].transform == transform)
+                continue;
+
+            Transform top = skins[i].transform;
+            while (top.parent != null && top.parent != transform)
+                top = top.parent;
+            if (top.parent == transform)
+                return top;
+        }
+
+        return null;
+    }
+
+#if UNITY_EDITOR
+    private static Avatar LoadFrogAvatar()
+    {
+        const string modelPath = "Assets/Racing_Assets/Entities/frog/sketchfabfrog.fbx";
+        UnityEngine.Object[] assets = UnityEditor.AssetDatabase.LoadAllAssetsAtPath(modelPath);
+        for (int i = 0; i < assets.Length; i++)
+        {
+            if (assets[i] is Avatar avatar)
+                return avatar;
+        }
+
+        return null;
+    }
+#endif
+
+    private void RequestThreatShake(float intensity, float frequency, float holdSeconds = 0f)
+    {
+        if (!enableScreenShake || intensity <= 0f)
+            return;
+
+        CarController.RequestWorldShake(
+            transform.position,
+            intensity,
+            frequency,
+            shakeMaxDistance,
+            shakeFullIntensityDistance,
+            holdSeconds);
     }
 
     private void SetJumpColliderActive(bool jumping)
@@ -671,6 +887,20 @@ public class TrackObstacleBounceBack : MonoBehaviour
 
         TryHandleCarCollisionEnter(collision, now);
 
+        if (TreeHitReactions.IsTree(collision.collider))
+        {
+            Collider selfCol = collision.contactCount > 0
+                ? collision.GetContact(0).thisCollider
+                : GetComponent<Collider>();
+            TreeHitReactions.TryBeginTreeFallFromHit(
+                collision.collider,
+                selfCol,
+                transform.position,
+                _estimatedVel,
+                Mathf.Max(collision.relativeVelocity.magnitude, 4f));
+            return;
+        }
+
         // Other obstacle reaction only
         if (reactToOtherObstacles && obstacleReactMask.value != 0)
         {
@@ -742,8 +972,124 @@ public class TrackObstacleBounceBack : MonoBehaviour
     }
 
     /// <summary>
+    /// Scripted cross obstacle hit. Leaves the bounce path and flies in the cross's
+    /// travel direction at the cross's speed, with a short hop. Returns false if already launched.
+    /// </summary>
+    public bool ApplyCrossTrackHit(CrossTrackObstacle cross)
+    {
+        if (_forcefieldDetached || cross == null)
+            return false;
+
+        Vector3 travel = cross.GetWorldVelocity();
+        travel.y = 0f;
+
+        Vector3 dir;
+        float speed = travel.magnitude;
+        if (speed >= 0.2f)
+        {
+            dir = travel / speed;
+        }
+        else
+        {
+            dir = (_rb != null ? _rb.position : transform.position) - cross.transform.position;
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 1e-6f)
+            {
+                dir = cross.transform.forward;
+                dir.y = 0f;
+            }
+            if (dir.sqrMagnitude < 1e-6f)
+                dir = Vector3.forward;
+            dir.Normalize();
+            speed = Mathf.Max(speed, 5f);
+        }
+
+        _bounceTween?.Kill();
+        _bounceTween = null;
+        ClearLandingTelegraph();
+        DetachForForcefieldLaunch();
+
+        if (_rb == null)
+            return true;
+
+        _rb.constraints = RigidbodyConstraints.None;
+        _rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+
+        float up = Mathf.Clamp(speed * crossHitUpSpeedFraction, crossHitUpSpeedClamp.x, crossHitUpSpeedClamp.y);
+        Vector3 pos = _rb.position;
+        SeparateAheadOfCross(cross, dir, ref pos);
+        pos += Vector3.up * 0.12f;
+        _rb.position = pos;
+        _rb.velocity = dir * speed + Vector3.up * up;
+
+        Vector3 spinAxis = Vector3.Cross(Vector3.up, dir);
+        if (spinAxis.sqrMagnitude > 1e-6f)
+        {
+            float spin = Mathf.Clamp(speed * crossHitSpinPerSpeed, 0f, 6f);
+            _rb.angularVelocity = spinAxis.normalized * spin;
+        }
+
+        _rb.WakeUp();
+        Physics.SyncTransforms();
+        return true;
+    }
+
+    /// <summary>
+    /// Places this body just ahead of the cross along <paramref name="dir"/> so the launch
+    /// is not immediately cancelled by overlap with the kinematic cross.
+    /// </summary>
+    private void SeparateAheadOfCross(CrossTrackObstacle cross, Vector3 dir, ref Vector3 pos)
+    {
+        if (cross == null || dir.sqrMagnitude < 1e-6f)
+            return;
+
+        Collider[] cols = cross.GetComponentsInChildren<Collider>();
+        if (cols == null || cols.Length == 0)
+            return;
+
+        bool any = false;
+        Bounds crossBounds = default;
+        for (int i = 0; i < cols.Length; i++)
+        {
+            Collider c = cols[i];
+            if (c == null || c.isTrigger)
+                continue;
+            if (!any)
+            {
+                crossBounds = c.bounds;
+                any = true;
+            }
+            else
+            {
+                crossBounds.Encapsulate(c.bounds);
+            }
+        }
+
+        if (!any)
+            return;
+
+        Bounds selfBounds = _col != null ? _col.bounds : new Bounds(pos, Vector3.one * 0.6f);
+        Vector3 absDir = new Vector3(Mathf.Abs(dir.x), 0f, Mathf.Abs(dir.z));
+        float need = Vector3.Dot(crossBounds.extents, absDir) + Vector3.Dot(selfBounds.extents, absDir) + 0.2f;
+        float along = Vector3.Dot(selfBounds.center - crossBounds.center, dir);
+        if (along < need)
+            pos += dir * (need - along);
+    }
+
+    /// <summary>
     /// Rolling log (or similar) hit — leave the bounce spline and take an impulse.
     /// </summary>
+    /// <summary>
+    /// Tree hit — leave the bounce path and take a light pop away from the trunk.
+    /// </summary>
+    public void ApplyTreeHit(Vector3 awayFromTree, Vector3 contactPoint, float relativeSpeed)
+    {
+        if (_forcefieldDetached) return;
+        float h = Mathf.Lerp(3.2f, 6.5f, Mathf.InverseLerp(3f, 14f, relativeSpeed));
+        float u = Mathf.Lerp(1.4f, 2.8f, Mathf.InverseLerp(3f, 14f, relativeSpeed));
+        ApplyRollingLogRam(awayFromTree, h, u, contactPoint);
+    }
+
     public void ApplyRollingLogRam(Vector3 planarDirection, float horizontalImpulse, float upImpulse, Vector3 contactPoint)
     {
         if (_forcefieldDetached) return;
@@ -757,10 +1103,12 @@ public class TrackObstacleBounceBack : MonoBehaviour
 
         if (_rb != null)
         {
-            _rb.AddForceAtPosition(dir * horizontalImpulse + Vector3.up * upImpulse, contactPoint, ForceMode.Impulse);
+            // VelocityChange so a heavy prop still leaves the road. Impulse barely moved them.
+            _rb.AddForceAtPosition(dir * horizontalImpulse + Vector3.up * upImpulse, contactPoint, ForceMode.VelocityChange);
             Vector3 torqueAxis = Vector3.Cross(Vector3.up, dir);
             if (torqueAxis.sqrMagnitude > 1e-6f)
-                _rb.AddTorque(torqueAxis.normalized * (horizontalImpulse * 0.08f), ForceMode.Impulse);
+                _rb.AddTorque(torqueAxis.normalized * 6f, ForceMode.VelocityChange);
+            _rb.position += dir * 0.3f + Vector3.up * 0.35f;
         }
 
         if (enableObstacleClashCrashPopup && RacingPopups.IsReady)
@@ -839,7 +1187,13 @@ public class TrackObstacleBounceBack : MonoBehaviour
         }
     }
 
-
+    private bool HasPassedVoidWall()
+    {
+        Vector3 pos = _rb != null ? _rb.position : transform.position;
+        if (VoidWallWorldCull.HasPassedDeathPoint(_dist))
+            return true;
+        return VoidWallWorldCull.HasWorldPassedDeathPoint(pos);
+    }
 
     private float GetDistanceAlongTrack(Vector3 worldPos)
     {
@@ -906,6 +1260,22 @@ public class TrackObstacleBounceBack : MonoBehaviour
             return;
         }
 
+        if (car.FuelFocusSoftCrash)
+        {
+            car.ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, questCrashSource: this);
+            Vector3 launchDir = car.GetSoftCrashLaunchDirection(transform.position);
+            RacingObstacle racing = GetComponent<RacingObstacle>();
+            if (racing == null)
+                racing = GetComponentInChildren<RacingObstacle>(true);
+            if (racing != null)
+                racing.LaunchFromCarSoftCrash(launchDir, car.SoftCrashDestroyVfx);
+            else
+                SoftCrashHop.Begin(gameObject, launchDir, car.SoftCrashDestroyVfx, 0, car);
+
+            _nextAllowedCarHitTime = now + hitDamageCooldown;
+            return;
+        }
+
         Collider carCol = collision.collider;
         IgnoreCollisionTemporarily(carCol, now);
 
@@ -936,7 +1306,8 @@ public class TrackObstacleBounceBack : MonoBehaviour
                 contactNormal,
                 hitDir,
                 impactSpeed,
-                crashFxSeverity);
+                crashFxSeverity,
+                questCrashSource: this);
         }
 
         Vector3 awayFromCar = (_rb.position - car.transform.position);

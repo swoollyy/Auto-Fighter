@@ -11,8 +11,8 @@ public class CarRampConfig : MonoBehaviour
     [SerializeField] private float airAlignSpeed = 6f;
     [SerializeField] private float groundNormalCastRadius = 0.35f;
     [SerializeField] private float groundNormalCheckDistance = 1.23f;
-    [SerializeField] private float landingPredictDistance = 2.75f;
-    [SerializeField] private float landingAlignStartDistance = 1.97f;
+    [SerializeField] private float landingPredictDistance = 4.5f;
+    [SerializeField] private float landingAlignStartDistance = 3.25f;
 
     [Header("Ramp / elevation climb feel")]
     [Tooltip("Multiplies ground align speed when the surface is steeper than Steep Align Min Angle (helps pitch catch the ramp sooner).")]

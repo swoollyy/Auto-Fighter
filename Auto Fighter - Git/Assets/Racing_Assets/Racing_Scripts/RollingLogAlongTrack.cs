@@ -3,7 +3,10 @@ using UnityEngine;
 
 /// <summary>
     /// Kinematic log that rolls along the procedural track and rams other obstacles.
-/// It only leaves the scripted path when struck by a beast, when colliding/overlapping another rolling log
+/// Hitting the player soft-crashes the car and knocks this log into a physics tumble.
+/// Hitting another obstacle launches that obstacle; the log keeps its path (it wins the contact).
+/// A tree is the exception: the trunk falls, and the log leaves the path.
+/// It also leaves the scripted path when struck by a beast, when colliding/overlapping another rolling log
 /// (both logs detach), or when forcefield-launched.
 /// </summary>
 [DisallowMultipleComponent]
@@ -128,6 +131,10 @@ public class RollingLogAlongTrack : MonoBehaviour
 
     private bool _ready;
     private bool _freedToPhysics;
+    private bool _softCrashConsumed;
+    private readonly HashSet<int> _flungObstacleIds = new();
+
+    public bool SoftCrashConsumed => _softCrashConsumed;
     private Vector3 _cachedWorldVel;
     private Collider _ramProbeCollider;
     private readonly Dictionary<int, float> _overlapRamUntilByRootId = new();
@@ -217,13 +224,9 @@ public class RollingLogAlongTrack : MonoBehaviour
             return;
         }
 
-        Vector3 spawnWorld = _rb.position;
-        if (TrackPathSampling.ProjectWorldPosition(_path, _cumLengths, _totalLength, spawnWorld, out float projectedS, out _))
-            _s = projectedS;
-        else
-            _s = startDistanceAlongTrack;
-
-        _s = Mathf.Clamp(_s, 0f, _totalLength);
+        // The spawner already picked this arclength. Closest-point projection snaps a log
+        // 60m+ ahead onto an older bend that is nearer in a straight line, then the void wall deletes it.
+        _s = Mathf.Clamp(startDistanceAlongTrack, 0f, _totalLength);
         _lateral = lateralOffsetWorldRoad;
         ApplyLateralClampFromRoadWidth();
         CacheLateralFraction();
@@ -269,6 +272,108 @@ public class RollingLogAlongTrack : MonoBehaviour
         ReleaseToPhysics(null, away, rel, Mathf.Max(0f, horizontalImpulse), Mathf.Max(0f, upImpulse));
     }
 
+    /// <summary>
+    /// Player hit while the fuel-focus soft crash is on. The car stays upright and sheds speed.
+    /// This log leaves the spline and tumbles away instead of flipping the car.
+    /// </summary>
+    public void HitPlayerSoftCrash(CarController car, Vector3 contact, float impactSpeed)
+    {
+        if (car == null || _softCrashConsumed || !car.FuelFocusSoftCrash)
+            return;
+
+        _softCrashConsumed = true;
+
+        float speed = Mathf.Max(impactSpeed, CurrentScriptedSpeed, 8f);
+        if (_freedToPhysics && _rb != null && !_rb.isKinematic)
+            speed = Mathf.Max(speed, _rb.velocity.magnitude);
+
+        car.ApplyFuelFocusSoftCrash(contact, speed, questCrashSource: this);
+        LaunchAwayFromCar(car.GetSoftCrashLaunchDirection(transform.position), car);
+    }
+
+    private void LaunchAwayFromCar(Vector3 planarDir, CarController car)
+    {
+        Vector3 dir = planarDir;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-4f)
+            dir = GetWorldVelocity();
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-4f)
+            dir = transform.forward;
+        dir.Normalize();
+
+        float carry = CurrentScriptedSpeed;
+        if (_freedToPhysics && _rb != null && !_rb.isKinematic)
+        {
+            Vector3 planarVel = _rb.velocity;
+            planarVel.y = 0f;
+            carry = Mathf.Max(carry, planarVel.magnitude);
+        }
+
+        if (!_freedToPhysics)
+            ReleaseToPhysics(null, dir, carry, 0f, 0f);
+
+        if (_rb == null)
+            return;
+
+        _rb.useGravity = true;
+        _rb.constraints = RigidbodyConstraints.None;
+        _rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+        _rb.interpolation = RigidbodyInterpolation.Interpolate;
+        _rb.WakeUp();
+
+        float horiz = Mathf.Max(carry, 14f);
+        _rb.velocity = dir * horiz + Vector3.up * 8.5f;
+
+        Vector3 axis = Vector3.Cross(Vector3.up, dir);
+        if (axis.sqrMagnitude < 1e-4f)
+            axis = Vector3.right;
+        _rb.angularVelocity = axis.normalized * 9f;
+        _rb.position += dir * 0.7f + Vector3.up * 0.45f;
+
+        IgnorePlayerCollisions(car);
+    }
+
+    private void IgnorePlayerCollisions(CarController car)
+    {
+        if (car == null && GameManager_Racing.Instance != null)
+            car = GameManager_Racing.Instance.ActiveCar;
+        if (car == null)
+            return;
+
+        Collider[] mine = GetComponentsInChildren<Collider>(true);
+        Collider[] theirs = car.GetComponentsInChildren<Collider>(true);
+        IgnoreColliderPairs(mine, theirs);
+    }
+
+    private void IgnoreAgainst(Transform otherRoot)
+    {
+        if (otherRoot == null)
+            return;
+        Collider[] mine = GetComponentsInChildren<Collider>(true);
+        Collider[] theirs = otherRoot.GetComponentsInChildren<Collider>(true);
+        IgnoreColliderPairs(mine, theirs);
+    }
+
+    private static void IgnoreColliderPairs(Collider[] mine, Collider[] theirs)
+    {
+        if (mine == null || theirs == null)
+            return;
+        for (int i = 0; i < mine.Length; i++)
+        {
+            Collider a = mine[i];
+            if (a == null)
+                continue;
+            for (int j = 0; j < theirs.Length; j++)
+            {
+                Collider b = theirs[j];
+                if (b == null || b == a)
+                    continue;
+                Physics.IgnoreCollision(a, b, true);
+            }
+        }
+    }
+
     private void ApplyColliderContactOffsets()
     {
         if (maxColliderContactOffset <= 0f) return;
@@ -286,6 +391,7 @@ public class RollingLogAlongTrack : MonoBehaviour
         _ready = false;
         _overlapRamUntilByRootId.Clear();
         _overlapNpcHitUntilByRootId.Clear();
+        _flungObstacleIds.Clear();
         UnsubscribeTrackRegenerated();
     }
 
@@ -314,7 +420,7 @@ public class RollingLogAlongTrack : MonoBehaviour
         if (_path.Count < 2 || _totalLength <= 0.01f)
             return;
 
-        if (TrackPathSampling.ProjectWorldPosition(_path, _cumLengths, _totalLength, _rb.position, out float s, out _))
+        if (TryProjectNearCurrent(_rb.position, out float s))
             _s = Mathf.Clamp(s, 0f, _totalLength);
 
         ApplyLateralClampFromRoadWidth();
@@ -375,6 +481,71 @@ public class RollingLogAlongTrack : MonoBehaviour
         }
     }
 
+    private void ProbePlayerSoftCrashOverlap()
+    {
+        if (_softCrashConsumed || !_ready || _freedToPhysics || _ramProbeCollider == null)
+            return;
+
+        Collider[] hits = OverlapColliderShape(_ramProbeCollider, ~0);
+        if (hits == null)
+            return;
+
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Collider hit = hits[i];
+            if (hit == null || hit.isTrigger) continue;
+            if (hit.transform == transform || hit.transform.IsChildOf(transform)) continue;
+
+            CarController car = hit.GetComponentInParent<CarController>();
+            if (car == null || !car.FuelFocusSoftCrash)
+                continue;
+
+            Vector3 contact = hit.ClosestPoint(_rb.position);
+            HitPlayerSoftCrash(car, contact, Mathf.Max(CurrentScriptedSpeed, 8f));
+            return;
+        }
+    }
+
+    private static bool IsLogPriorityObstacle(Collider hit)
+    {
+        if (hit == null)
+            return false;
+        if (hit.GetComponentInParent<TrackObstacleBounceBack>() != null)
+            return true;
+        if (hit.GetComponentInParent<CrossTrackObstacle>() != null)
+            return true;
+        if (hit.GetComponentInParent<ShuttleTrackObstacle>() != null)
+            return true;
+        if (hit.GetComponentInParent<TrackSideShooterObstacle>() != null)
+            return true;
+        if (hit.GetComponentInParent<ThrownObstacle>() != null)
+            return true;
+        if (hit.GetComponentInParent<GorillaThrownProp>() != null)
+            return true;
+        if (hit.GetComponentInParent<RacingObstacle>() != null)
+            return true;
+        return false;
+    }
+
+    private static int LogPriorityObstacleId(Collider hit)
+    {
+        var bounce = hit.GetComponentInParent<TrackObstacleBounceBack>();
+        if (bounce != null) return bounce.GetInstanceID();
+        var cross = hit.GetComponentInParent<CrossTrackObstacle>();
+        if (cross != null) return cross.GetInstanceID();
+        var shuttle = hit.GetComponentInParent<ShuttleTrackObstacle>();
+        if (shuttle != null) return shuttle.GetInstanceID();
+        var shooter = hit.GetComponentInParent<TrackSideShooterObstacle>();
+        if (shooter != null) return shooter.GetInstanceID();
+        var thrown = hit.GetComponentInParent<ThrownObstacle>();
+        if (thrown != null) return thrown.GetInstanceID();
+        var gorilla = hit.GetComponentInParent<GorillaThrownProp>();
+        if (gorilla != null) return gorilla.GetInstanceID();
+        var racing = hit.GetComponentInParent<RacingObstacle>();
+        if (racing != null) return racing.GetInstanceID();
+        return hit.GetInstanceID();
+    }
+
     private void ProbeScriptedOverlapRams()
     {
         if (!enableScriptedOverlapRamFallback || !_ready || _freedToPhysics) return;
@@ -387,21 +558,19 @@ public class RollingLogAlongTrack : MonoBehaviour
         for (int i = 0; i < hits.Length; i++)
         {
             Collider hit = hits[i];
-            if (hit == null) continue;
+            if (hit == null || hit.isTrigger) continue;
             if (hit.transform == transform || hit.transform.IsChildOf(transform)) continue;
 
-            var bounce = hit.GetComponentInParent<TrackObstacleBounceBack>();
-            if (bounce == null) continue;
+            if (!IsLogPriorityObstacle(hit)) continue;
 
-            Transform root = bounce.transform.root != null ? bounce.transform.root : bounce.transform;
-            int id = root.GetInstanceID();
+            int id = LogPriorityObstacleId(hit);
             if (_overlapRamUntilByRootId.TryGetValue(id, out float until) && now < until)
                 continue;
 
             Vector3 contact = hit.ClosestPoint(_rb.position);
             float relSpeed = Mathf.Max(CurrentScriptedSpeed, 3f);
             RamOtherObstacle(hit, contact, relSpeed);
-            _overlapRamUntilByRootId[id] = now + overlapRamCooldown;
+            _overlapRamUntilByRootId[id] = now + 4f;
         }
     }
 
@@ -541,8 +710,10 @@ public class RollingLogAlongTrack : MonoBehaviour
             if (hit == null) continue;
             if (hit.transform == transform || hit.transform.IsChildOf(transform)) continue;
 
-            if (hit.GetComponentInParent<CarController>() == null &&
-                hit.GetComponentInParent<NPCTrafficCar>() == null)
+            CarController player = hit.GetComponentInParent<CarController>();
+            if (player != null && player.FuelFocusSoftCrash)
+                continue;
+            if (player == null && hit.GetComponentInParent<NPCTrafficCar>() == null)
                 continue;
 
             Rigidbody vehicleRb = hit.attachedRigidbody != null ? hit.attachedRigidbody : hit.GetComponentInParent<Rigidbody>();
@@ -585,8 +756,10 @@ public class RollingLogAlongTrack : MonoBehaviour
             if (hit == null) continue;
             if (hit.transform == transform || hit.transform.IsChildOf(transform)) continue;
 
-            if (hit.GetComponentInParent<CarController>() == null &&
-                hit.GetComponentInParent<NPCTrafficCar>() == null)
+            CarController player = hit.GetComponentInParent<CarController>();
+            if (player != null && player.FuelFocusSoftCrash)
+                continue;
+            if (player == null && hit.GetComponentInParent<NPCTrafficCar>() == null)
                 continue;
 
             Rigidbody vehicleRb = hit.attachedRigidbody != null ? hit.attachedRigidbody : hit.GetComponentInParent<Rigidbody>();
@@ -688,74 +861,298 @@ public class RollingLogAlongTrack : MonoBehaviour
 
     private void RamOtherObstacle(Collider o, Vector3 contact, float relSpeed)
     {
+        if (o == null)
+            return;
+
         Vector3 planar = _cachedWorldVel;
         planar.y = 0f;
         if (planar.sqrMagnitude < 1e-4f)
             planar = transform.forward * Mathf.Sign(_signedSpeed);
         planar.Normalize();
 
+        // The car soft-crashes and this log tumbles away. Never shove the car into a flip.
+        var car = o.GetComponentInParent<CarController>();
+        if (car != null)
+        {
+            if (car.FuelFocusSoftCrash)
+                HitPlayerSoftCrash(car, contact, relSpeed);
+            else
+            {
+                Rigidbody carRb = o.attachedRigidbody != null ? o.attachedRigidbody : o.GetComponentInParent<Rigidbody>();
+                if (carRb != null && carRb != _rb && !carRb.isKinematic)
+                {
+                    float h = ramHorizontalImpulse * vehicleRamHorizontalMultiplier;
+                    float u = ramUpImpulse * vehicleRamUpMultiplier;
+                    carRb.AddForceAtPosition(planar * h + Vector3.up * u, contact, ForceMode.Impulse);
+                }
+            }
+            return;
+        }
+
+        if (o.GetComponentInParent<RollingLogAlongTrack>() != null)
+            return;
+        if (o.GetComponentInParent<NPCTrafficCar>() != null)
+            return;
+        if (o.GetComponentInParent<CoinPickup>() != null)
+            return;
+        if (o.GetComponentInParent<FuelPickup>() != null)
+            return;
+        if (o.GetComponentInParent<HPPickup>() != null)
+            return;
+
+        float flyHoriz = Mathf.Max(relSpeed, Mathf.Max(16f, ramHorizontalImpulse));
+        float flyUp = Mathf.Max(7.5f, ramUpImpulse * 2.5f);
+
         var bounce = o.GetComponentInParent<TrackObstacleBounceBack>();
         if (bounce != null)
         {
-            bounce.ApplyRollingLogRam(planar, ramHorizontalImpulse, ramUpImpulse, contact);
+            if (!ClaimFling(bounce))
+                return;
+            bounce.ApplyRollingLogRam(planar, flyHoriz, flyUp, contact);
+            IgnoreAgainst(bounce.transform);
             return;
         }
 
         var cross = o.GetComponentInParent<CrossTrackObstacle>();
         if (cross != null)
         {
-            cross.ApplyRollingLogRam(planar, relSpeed);
+            if (!ClaimFling(cross))
+                return;
+            cross.ApplyRollingLogRam(planar, Mathf.Max(relSpeed, 8f));
+            IgnoreAgainst(cross.transform);
             return;
         }
 
         var shuttle = o.GetComponentInParent<ShuttleTrackObstacle>();
         if (shuttle != null)
         {
+            if (!ClaimFling(shuttle))
+                return;
+            MakeMeshesConvex(shuttle.transform);
             shuttle.ConvertToPhysicsOnHit();
-            Rigidbody srb = shuttle.GetComponentInParent<Rigidbody>();
-            if (srb != null)
-                srb.AddForce(planar * ramHorizontalImpulse + Vector3.up * ramUpImpulse, ForceMode.Impulse);
+            FlingObstacleRoot(shuttle.transform, planar, flyHoriz, flyUp);
+            return;
+        }
+
+        var shooter = o.GetComponentInParent<TrackSideShooterObstacle>();
+        if (shooter != null)
+        {
+            if (!ClaimFling(shooter))
+                return;
+            MakeMeshesConvex(shooter.transform);
+            shooter.ConvertToPhysicsOnHit(Vector3.zero);
+            FlingObstacleRoot(shooter.transform, planar, flyHoriz, flyUp);
+            return;
+        }
+
+        var thrown = o.GetComponentInParent<ThrownObstacle>();
+        if (thrown != null)
+        {
+            if (!ClaimFling(thrown))
+                return;
+            thrown.enabled = false;
+            FlingObstacleRoot(thrown.transform, planar, flyHoriz, flyUp);
+            return;
+        }
+
+        var gorilla = o.GetComponentInParent<GorillaThrownProp>();
+        if (gorilla != null)
+        {
+            if (!ClaimFling(gorilla))
+                return;
+            FlingObstacleRoot(gorilla.transform, planar, flyHoriz, flyUp);
             return;
         }
 
         var racing = o.GetComponentInParent<RacingObstacle>();
         if (racing != null)
         {
-            Rigidbody orb = o.attachedRigidbody != null ? o.attachedRigidbody : o.GetComponentInParent<Rigidbody>();
-            if (orb != null && !SpawnUtils.IsEmbeddedLocked(orb))
+            if (!ClaimFling(racing))
+                return;
+
+            if (racing.Type == ObstacleTyping.Tree)
             {
-                if (orb.isKinematic)
-                {
-                    orb.isKinematic = false;
-                    orb.useGravity = true;
-                }
-                float push = ramHorizontalImpulse * racingObstacleRamPushMultiplier + racingObstacleRamPushAdd;
-                float up = ramUpImpulse * racingObstacleRamUpMultiplier + racingObstacleRamUpAdd;
-                orb.AddForceAtPosition(planar * push + Vector3.up * up, contact, ForceMode.Impulse);
+                // The trunk plays its fall. This log has to leave the spline so it isn't driven through that animation.
+                Vector3 fallDir = planar.sqrMagnitude > 1e-6f ? planar : transform.forward;
+                float speed = Mathf.Max(relSpeed, CurrentScriptedSpeed, 4f);
+                racing.TryBeginTreeFall(fallDir, speed, GetComponent<Collider>());
+                PlayRacingObstacleHitFeedback(contact, planar, racing);
+
+                Vector3 away = transform.position - racing.transform.position;
+                away.y = 0f;
+                if (away.sqrMagnitude < 1e-4f)
+                    away = -fallDir;
+                ApplyTreeHit(away, speed);
+                return;
             }
 
-            // Rock/critter props: CrashWorld is handled on RacingObstacle.OnCollisionEnter via
-            // RacingObstacleCollisionPopups (pair cooldown avoids double hits from multi-contact / ground clips).
-            // Trees still use this path (RacingObstacle returns before buddy clash for Tree type).
+            FlingObstacleRoot(racing.transform, planar, flyHoriz, flyUp);
             PlayRacingObstacleHitFeedback(contact, planar, racing);
             return;
         }
 
-        if (o.GetComponentInParent<CarController>() != null)
+        if (o is TerrainCollider)
+            return;
+        if (o.bounds.size.sqrMagnitude > 2500f)
+            return;
+
+        Rigidbody otherRb = o.attachedRigidbody != null ? o.attachedRigidbody : o.GetComponentInParent<Rigidbody>();
+        if (otherRb == null || otherRb == _rb)
+            return;
+        if (otherRb.GetComponentInParent<CarController>() != null)
+            return;
+        Collider bodyCol = otherRb.GetComponent<Collider>();
+        if (bodyCol != null && bodyCol.bounds.size.sqrMagnitude > 2500f)
+            return;
+        if (!ClaimFling(otherRb))
+            return;
+
+        FlingObstacleRoot(otherRb.transform, planar, flyHoriz, flyUp);
+    }
+
+    private bool ClaimFling(Component key)
+    {
+        if (key == null)
+            return false;
+        return _flungObstacleIds.Add(key.GetInstanceID());
+    }
+
+    /// <summary>
+    /// The log keeps its path. The obstacle leaves as a rigidbody hop with spin.
+    /// </summary>
+    private void FlingObstacleRoot(Transform root, Vector3 planar, float horiz, float up)
+    {
+        if (root == null)
+            return;
+
+        ReleaseEmbeddedNow(root);
+        if (root.parent != null)
+            root.SetParent(null, true);
+
+        MakeMeshesConvex(root);
+
+        Rigidbody body = root.GetComponent<Rigidbody>();
+        if (body == null)
         {
-            Rigidbody carRb = o.attachedRigidbody != null ? o.attachedRigidbody : o.GetComponentInParent<Rigidbody>();
-            if (carRb != null && carRb != _rb && !carRb.isKinematic)
+            Rigidbody[] children = root.GetComponentsInChildren<Rigidbody>(true);
+            for (int i = 0; i < children.Length; i++)
             {
-                float h = ramHorizontalImpulse * vehicleRamHorizontalMultiplier;
-                float u = ramUpImpulse * vehicleRamUpMultiplier;
-                carRb.AddForceAtPosition(planar * h + Vector3.up * u, contact, ForceMode.Impulse);
+                Rigidbody child = children[i];
+                if (child != null && child.transform != root && child.transform.IsChildOf(root))
+                {
+                    body = child;
+                    break;
+                }
             }
+        }
+        if (body == null)
+            body = root.gameObject.AddComponent<Rigidbody>();
+
+        body.constraints = RigidbodyConstraints.None;
+        try
+        {
+            body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+        }
+        catch (System.Exception)
+        {
+            // Mode change can fail until the body is dynamic.
+        }
+
+        SoftCrashGround.LiftClear(root);
+        body.position = body.transform.position;
+        body.rotation = body.transform.rotation;
+
+        bool dynamic = false;
+        try
+        {
+            body.isKinematic = false;
+            dynamic = !body.isKinematic;
+        }
+        catch (System.Exception)
+        {
+            dynamic = false;
+        }
+
+        Vector3 dir = planar;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-6f)
+            dir = root.forward;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-6f)
+            dir = Vector3.forward;
+        dir.Normalize();
+
+        if (!dynamic)
+        {
+            SoftCrashShove shove = root.GetComponent<SoftCrashShove>();
+            if (shove == null)
+                shove = root.gameObject.AddComponent<SoftCrashShove>();
+            shove.Play(body, dir, Mathf.Max(4f, horiz * 0.4f), Mathf.Max(1.4f, up * 0.4f), 0.48f, 170f);
+            IgnoreAgainst(root);
             return;
         }
 
-        Rigidbody otherRb = o.attachedRigidbody != null ? o.attachedRigidbody : o.GetComponentInParent<Rigidbody>();
-        if (otherRb != null && otherRb != _rb && !otherRb.isKinematic)
-            otherRb.AddForceAtPosition(planar * ramHorizontalImpulse + Vector3.up * (ramUpImpulse * 0.6f), contact, ForceMode.Impulse);
+        body.useGravity = true;
+        body.maxDepenetrationVelocity = 3.5f;
+        body.interpolation = RigidbodyInterpolation.Interpolate;
+        body.WakeUp();
+        body.velocity = dir * horiz + Vector3.up * up;
+
+        Vector3 axis = Vector3.Cross(Vector3.up, dir);
+        if (axis.sqrMagnitude > 1e-4f)
+            body.angularVelocity = axis.normalized * 8f;
+
+        body.position += dir * 0.35f + Vector3.up * 0.3f;
+
+        SoftCrashLaunchClamp clamp = root.GetComponent<SoftCrashLaunchClamp>();
+        if (clamp == null)
+            clamp = root.gameObject.AddComponent<SoftCrashLaunchClamp>();
+        clamp.Arm(body);
+        IgnoreAgainst(root);
+    }
+
+    private static void ReleaseEmbeddedNow(Transform root)
+    {
+        if (root == null)
+            return;
+
+        TerrainEmbeddedAnchor[] anchors = root.GetComponentsInParent<TerrainEmbeddedAnchor>(true);
+        for (int i = 0; i < anchors.Length; i++)
+        {
+            if (anchors[i] != null)
+                anchors[i].enabled = false;
+        }
+
+        TerrainEmbeddedAnchor[] children = root.GetComponentsInChildren<TerrainEmbeddedAnchor>(true);
+        for (int i = 0; i < children.Length; i++)
+        {
+            if (children[i] != null)
+                children[i].enabled = false;
+        }
+
+        TerrainEmbeddedAnchor.Release(root);
+    }
+
+    private static void MakeMeshesConvex(Transform root)
+    {
+        if (root == null)
+            return;
+
+        MeshCollider[] meshes = root.GetComponentsInChildren<MeshCollider>(true);
+        for (int i = 0; i < meshes.Length; i++)
+        {
+            MeshCollider mesh = meshes[i];
+            if (mesh == null || mesh.convex || mesh.sharedMesh == null)
+                continue;
+            try
+            {
+                mesh.convex = true;
+            }
+            catch (System.Exception)
+            {
+                // Unreadable meshes stay non-convex and get a scripted shove instead.
+            }
+        }
     }
 
     private void PlayRacingObstacleHitFeedback(Vector3 contactWorld, Vector3 planarPushDir, RacingObstacle racing)
@@ -780,6 +1177,20 @@ public class RollingLogAlongTrack : MonoBehaviour
         GameObject vfx = Instantiate(racingObstacleHitVfxPrefab, spawnPos, rot);
         if (racingObstacleHitVfxLifetime > 0f)
             Destroy(vfx, racingObstacleHitVfxLifetime);
+    }
+
+    /// <summary>
+    /// Tree hit — leave the scripted roll and get a light knock-away.
+    /// </summary>
+    public void ApplyTreeHit(Vector3 awayFromTree, float relativeSpeed)
+    {
+        if (_freedToPhysics) return;
+        Vector3 dir = awayFromTree;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-4f)
+            dir = transform.forward * Mathf.Sign(_signedSpeed);
+        dir.Normalize();
+        ReleaseToPhysics(null, dir, Mathf.Max(relativeSpeed, 3f), ramHorizontalImpulse * 0.42f, ramUpImpulse * 0.4f);
     }
 
     private void ReleaseToPhysics(Collision collision, Vector3 planarOutDir, float relativeSpeed, float selfHorizImpulse, float selfUpImpulse)
@@ -840,14 +1251,23 @@ public class RollingLogAlongTrack : MonoBehaviour
     {
         if (_freedToPhysics)
         {
-            if (_player != null &&
-                (_rb.position - _player.position).sqrMagnitude > despawnDistanceFromPlayer * despawnDistanceFromPlayer)
+            if (VoidWallWorldCull.HasWorldPassedDeathPoint(_rb.position) ||
+                (_player != null &&
+                (_rb.position - _player.position).sqrMagnitude > despawnDistanceFromPlayer * despawnDistanceFromPlayer))
                 Destroy(gameObject);
             return;
         }
 
         if (!_ready || _player == null)
             return;
+
+        // Trust the scripted arclength. A world-position snap can call a log ahead of the car
+        // "behind the goo" when the road folds back on itself.
+        if (VoidWallWorldCull.HasPassedDeathPoint(_s))
+        {
+            Destroy(gameObject);
+            return;
+        }
 
         if ((_rb.position - _player.position).sqrMagnitude > despawnDistanceFromPlayer * despawnDistanceFromPlayer)
         {
@@ -930,6 +1350,10 @@ public class RollingLogAlongTrack : MonoBehaviour
             Destroy(gameObject);
             return;
         }
+
+        ProbePlayerSoftCrashOverlap();
+        if (_freedToPhysics)
+            return;
 
         TryReleaseIfBlockedByVehicle(expectedMove, actualMove, dt);
         if (_freedToPhysics)
@@ -1036,6 +1460,51 @@ public class RollingLogAlongTrack : MonoBehaviour
         Quaternion rollSpin = Quaternion.AngleAxis(_rollAngleDeg, rollLocalAxis.normalized);
         _rb.position = pos;
         _rb.rotation = align * _prefabRootRotation * rollSpin;
+    }
+
+    /// <summary>
+    /// Re-bind after the road is rebuilt, but only along the stretch this log is already on.
+    /// A full-path closest point jumps far-ahead logs onto an earlier loop.
+    /// </summary>
+    private bool TryProjectNearCurrent(Vector3 worldPos, out float along)
+    {
+        along = _s;
+        if (_path.Count < 2 || _cumLengths == null)
+            return false;
+
+        const float window = 40f;
+        float bestSq = float.MaxValue;
+        int bestIdx = -1;
+        float bestT = 0f;
+
+        for (int i = 0; i < _path.Count - 1; i++)
+        {
+            float segStart = _cumLengths[i];
+            float segEnd = _cumLengths[i + 1];
+            if (segEnd < _s - window || segStart > _s + window)
+                continue;
+
+            Vector3 a = _path[i];
+            Vector3 b = _path[i + 1];
+            Vector3 ab = b - a;
+            float abSqr = ab.sqrMagnitude;
+            float t = abSqr > 1e-6f ? Mathf.Clamp01(Vector3.Dot(worldPos - a, ab) / abSqr) : 0f;
+            Vector3 proj = Vector3.Lerp(a, b, t);
+            float sq = (worldPos - proj).sqrMagnitude;
+            if (sq < bestSq)
+            {
+                bestSq = sq;
+                bestIdx = i;
+                bestT = t;
+            }
+        }
+
+        if (bestIdx < 0)
+            return false;
+
+        float segLen = _cumLengths[bestIdx + 1] - _cumLengths[bestIdx];
+        along = _cumLengths[bestIdx] + bestT * segLen;
+        return true;
     }
 
     private void RebuildPath()

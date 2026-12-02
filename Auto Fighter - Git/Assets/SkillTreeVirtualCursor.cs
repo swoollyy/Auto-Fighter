@@ -317,13 +317,19 @@ public class SkillTreeVirtualCursor : MonoBehaviour
     {
         if (_currentHover == newHover) return;
 
-        if (_currentHover != null && pointer != null)
-            ExecuteEvents.Execute(_currentHover, pointer, ExecuteEvents.pointerExitHandler);
+        GameObject enterTarget = newHover != null
+            ? ExecuteEvents.GetEventHandler<IPointerEnterHandler>(newHover)
+            : null;
 
-        _currentHover = newHover;
+        if (_currentHover == enterTarget) return;
 
         if (_currentHover != null && pointer != null)
-            ExecuteEvents.Execute(_currentHover, pointer, ExecuteEvents.pointerEnterHandler);
+            ExecuteEvents.ExecuteHierarchy(_currentHover, pointer, ExecuteEvents.pointerExitHandler);
+
+        _currentHover = enterTarget;
+
+        if (_currentHover != null && pointer != null)
+            ExecuteEvents.ExecuteHierarchy(_currentHover, pointer, ExecuteEvents.pointerEnterHandler);
     }
 
     // ----------------------------

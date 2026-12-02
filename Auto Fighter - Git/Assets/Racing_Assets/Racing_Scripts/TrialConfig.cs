@@ -196,6 +196,10 @@ public class TrialConfig : ScriptableObject
         [Range(0f, 1f)] public float lateralFraction = 0.6f;
         public float edgeInnerMargin = 0.5f;
 
+        [Header("Tree Scale")]
+        [Tooltip("Uniform scale applied to spawned track trees relative to the tree prefab. 1 = prefab size.")]
+        [Min(0.05f)] public float treeSpawnScale = 0.7f;
+
         [Header("Spawn Stabilization")]
         public bool stabilizeRigidbodiesOnSpawn = true;
         [Min(0f)] public float spawnKinematicDuration = 2.0f;

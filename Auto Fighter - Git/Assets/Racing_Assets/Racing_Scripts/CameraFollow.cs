@@ -14,8 +14,18 @@ public class CameraFollow : MonoBehaviour
     [SerializeField] public Transform target;
 
     [Header("Camera Settings")]
-    [SerializeField] private Vector3 offset = new Vector3(0, 8, -12);
+    [SerializeField] private Vector3 offset = new Vector3(0, 8, -10);
     [SerializeField, Range(5f, 45f)] private float cameraPitch = 20f;
+
+    [Header("Void Wall Barrier")]
+    [Tooltip("Air gap kept in front of the visible wall. The camera eases toward the car instead of riding the wall.")]
+    [SerializeField, Min(0.35f)] private float voidWallClearance = 1.5f;
+    [Tooltip("Closest the camera will come. Nearer than this, the wall is allowed to pass the camera.")]
+    [SerializeField, Min(0f)] private float voidWallMinBack = 1.8f;
+    [Tooltip("How far the camera drops toward the ground when the wall has pulled it all the way in. The chase height never falls more than 0.5.")]
+    [SerializeField, Range(0f, 2f)] private float voidWallCloseDrop = 1f;
+    [Tooltip("Seconds to ease in when the wall arrives, and back out when it leaves. Higher is smoother.")]
+    [SerializeField, Min(0.35f)] private float voidWallPoseSmooth =  .9f;
 
     [Header("FOV")]
     [Tooltip("Camera used for FOV changes. If null, auto-grab Camera.main at runtime.")]
@@ -101,6 +111,73 @@ public class CameraFollow : MonoBehaviour
     [Tooltip("How quickly post-trick catch-up lag blends down to the normal Rotation Lag.")]
     [SerializeField, Min(0.1f)] private float trickReleaseLagReturnSpeed = 6f;
 
+    [Header("Air Jump Camera")]
+    [Tooltip("FOV kick on takeoff. Camera drops while rising and lifts while falling, then shakes and eases back on landing.")]
+    [SerializeField] private bool enableAirJumpCamera = true;
+    [Tooltip("Ignore tiny hops shorter than this.")]
+    [SerializeField, Min(0f)] private float airCamMinAirborneSeconds = 0.14f;
+    [Tooltip("Extra FOV on the way up off a ramp/hill. Scaled toward this at max air-cam speed.")]
+    [SerializeField, Min(0f)] private float airCamFovKick = 7f;
+    [Tooltip("Vertical speed (m/s) that counts as a full rise or drop pose.")]
+    [SerializeField, Min(0.5f)] private float airCamVertRef = 8f;
+    [SerializeField, Min(0.05f)] private float airCamBlendInSeconds = 0.22f;
+    [Tooltip("How quickly FOV and height return after landing.")]
+    [SerializeField, Min(0.05f)] private float airCamBlendOutSeconds = 0.2f;
+    [SerializeField, Min(0.05f)] private float airCamLandingShakeDuration = 0.24f;
+    [SerializeField, Min(1)] private int airCamLandingShakeVibrato = 14;
+    [SerializeField, Min(0f)] private float airCamLandingShakeRandomness = 0.4f;
+
+    [Header("Air Jump Camera / Speed")]
+    [Tooltip("At or below this speed, Y and landing shake use their Min values.")]
+    [SerializeField, Min(0f)] private float airCamSpeedMin = 12f;
+    [Tooltip("At or above this speed, Y and landing shake use their Max values.")]
+    [SerializeField, Min(0f)] private float airCamSpeedMax = 42f;
+
+    [Header("Air Jump Camera / Y Offset")]
+    [Tooltip("Camera Y while falling at min speed (camera lifts).")]
+    [SerializeField] private float airCamRiseYMin = 0.5f;
+    [Tooltip("Camera Y while falling at max speed.")]
+    [SerializeField] private float airCamRiseYMax = 1.85f;
+    [Tooltip("Camera Y while rising at min speed. Negative lowers the camera as the car climbs.")]
+    [SerializeField] private float airCamDropYMin = -0.4f;
+    [Tooltip("Camera Y while rising at max speed.")]
+    [SerializeField] private float airCamDropYMax = -1.6f;
+
+    [Header("Air Jump Camera / Landing Shake")]
+    [Tooltip("Landing shake strength at min speed.")]
+    [SerializeField, Min(0f)] private float airCamShakeStrengthMin = 0.16f;
+    [Tooltip("Landing shake strength at max speed.")]
+    [SerializeField, Min(0f)] private float airCamShakeStrengthMax = 0.52f;
+
+    [Header("Soft Crash Hop Landing")]
+    [Tooltip("Shake strength when a hopped obstacle lands within 2 units of the car. Falls off to zero at 25 units.")]
+    [SerializeField, Min(0f)] private float softCrashHopShakeStrength = 0.45f;
+    [SerializeField, Min(0f)] private float softCrashHopShakeDuration = 0.2f;
+    [SerializeField, Range(1, 30)] private int softCrashHopShakeVibrato = 14;
+    [SerializeField, Range(0f, 180f)] private float softCrashHopShakeRandomness = 70f;
+
+    [Header("Air Jump Camera / Landing Punch")]
+    [Tooltip("Extra camera Y dip on landing at min speed (negative = down), then eases back.")]
+    [SerializeField] private float airCamLandingPunchYMin = -0.28f;
+    [Tooltip("Extra camera Y dip on landing at max speed.")]
+    [SerializeField] private float airCamLandingPunchYMax = -0.72f;
+    [Tooltip("Seconds to hit the downward landing punch.")]
+    [SerializeField, Min(0.02f)] private float airCamLandingPunchInSeconds = 0.055f;
+    [Tooltip("Seconds to ease from the punch back to regular camera height.")]
+    [SerializeField, Min(0.05f)] private float airCamLandingPunchOutSeconds = 0.28f;
+
+    [Header("Airborne Soft Lock")]
+    [Tooltip("While airborne, ease the chase angle this far toward looking at the car model's first child. 0.325 pulls about a third of the way onto the car.")]
+    [SerializeField, Range(0f, 1f)] private float airSoftLockStrength = 0.325f;
+    [Tooltip("Seconds to ease into that look from the previous camera angle, and back out after landing.")]
+    [SerializeField, Min(0.05f)] private float airSoftLockSmoothSeconds = 0.32f;
+    [Tooltip("Ignore hops shorter than this.")]
+    [SerializeField, Min(0f)] private float airSoftLockMinAirborneSeconds = 0.12f;
+
+    [Header("Out Of Fuel Impact Frame")]
+    [Tooltip("How long the game holds when the tank first hits empty. Camera and void wall stay on that frame.")]
+    [SerializeField, Min(0f)] private float impactFramesMaxSeconds = 0.1f;
+
     [Header("Off-Center Catch-Up")]
     [Tooltip("How far from screen center (0 = center, 1 = edge) before follow lag starts tightening.")]
     [SerializeField, Range(0f, 1f)] private float offCenterLagStart = 0.45f;
@@ -117,6 +194,32 @@ public class CameraFollow : MonoBehaviour
     private bool _postTrickReleaseActive;
     private float _postTrickLag;
     private float _offCenterLagMul = 1f;
+    private Transform _voidAimChild;
+    private float _voidWallPull;
+    private float _voidWallPullVel;
+    private Vector3 _voidHoldLocal;
+    private Vector3 _voidBarrierOffset;
+    private Quaternion _voidFreeRot = Quaternion.identity;
+    private bool _voidFreeRotValid;
+    private float _airCamYOffset;
+    private float _airCamFovOffset;
+    private bool _airCamWasGrounded = true;
+    private bool _airCamHadJump;
+    private float _airCamLastVy;
+    private float _airCamJumpSpeed;
+    private int _landingPunchPhase;
+    private float _landingPunchElapsed;
+    private float _landingPunchTargetY;
+    private float _airSoftLockBlend;
+    private float _airSoftLockVel;
+    private Coroutine _impactFramesCR;
+    private bool _impactFramesHeld;
+
+    /// <summary>True while the empty-tank hit is holding a still frame. The void wall reads this so it does not chase during the hold.</summary>
+    public static bool ImpactFramesHeld { get; private set; }
+
+    /// <summary>True from the static preview frame through the end of the impact hold. TV static stays put until this clears.</summary>
+    public static bool ImpactStaticLocked { get; private set; }
 
     // Screen shake state
     private float shakeTimer = 0f;
@@ -156,6 +259,16 @@ public class CameraFollow : MonoBehaviour
     private float boostVfxLingerSeconds = 0.35f;
     [SerializeField, Tooltip("Extra FOV degrees added on top of speed-based FOV while boost presentation is active (pads, ramps, manual boost).")]
     private float boostZoomOutDeltaFOV = 6f;
+
+    [Header("Max Speed Presentation")]
+    [SerializeField, Tooltip("Extra FOV degrees eased in as the car reaches its own max speed.")]
+    private float maxSpeedFovDegrees = 6f;
+    [SerializeField, Min(0.05f), Tooltip("Seconds for the max-speed FOV to ease in. Fade-out is at least this long and slows to a stop, so leaving max speed does not snap the FOV back.")]
+    private float maxSpeedFovRampSeconds = 1.6f;
+    [SerializeField, Range(0.5f, 1f), Tooltip("Speed / max speed where boost lines turn on.")]
+    private float maxSpeedLinesOn = 0.78f;
+    [SerializeField, Range(0.35f, 0.95f), Tooltip("Speed / max speed where boost lines turn back off.")]
+    private float maxSpeedLinesOff = 0.64f;
 
     [SerializeField, Tooltip("Seconds to blend the boost FOV offset in.")]
     private float boostFovRampIn = 0.12f;
@@ -198,6 +311,14 @@ public class CameraFollow : MonoBehaviour
     [SerializeField, Tooltip("Keep emitting drift lines this long after the drift ends so they trail off.")]
     private float driftVfxLingerSeconds = 0.22f;
 
+    [Header("Grapple Camera")]
+    [Tooltip("How far the camera drops while the grapple rope is pulling. Eases back to the normal height after the pull.")]
+    [SerializeField, Min(0f)] private float grapplePullDropY = 0.55f;
+    [Tooltip("Seconds to ease the camera down when the pull starts.")]
+    [SerializeField, Min(0.02f)] private float grapplePullDropInSeconds = 0.1f;
+    [Tooltip("Seconds to ease the camera back up after the pull lets go.")]
+    [SerializeField, Min(0.05f)] private float grapplePullDropOutSeconds = 0.34f;
+
     private ParticleSystem _boostPS;
     private CarController _subscribedCar;
 
@@ -237,7 +358,7 @@ public class CameraFollow : MonoBehaviour
     [Tooltip("How fast tilt eases back toward neutral when you release / soften drift direction while still drifting. Lower = much slower return to level. This is the main knob for 'stick released, tilt hangs'.")]
     [SerializeField, Min(0.05f)] private float driftTiltNeutralSpeed = 0.35f;
 
-    [Tooltip("While reversing mid-drift, multiply Drift Tilt Change Speed by this so left↔right crossfades through center instead of snapping.")]
+    [Tooltip("While reversing mid-drift, multiply Drift Tilt Change Speed by this so left-right crossfades through center instead of snapping.")]
     [SerializeField, Range(0.05f, 1f)] private float driftTiltCrossfadeSpeedMult = 0.45f;
 
     [Tooltip("How fast tilt returns to level after the drift fully ends (-1..1 units per second).")]
@@ -259,9 +380,20 @@ public class CameraFollow : MonoBehaviour
     private float _currentZRoll = 0f;
     /// <summary>Smoothed signed drift bank in [-1, 1]. Crosses 0 when flipping sides mid-drift.</summary>
     private float _driftRollSigned = 0f;
+    private float _driftRollVel;
     private Vector3 _prevTargetForwardFlat = Vector3.forward;
     private bool _boostVfxPlaying;
     private float _boostVfxLingerTimer;
+    private float _maxSpeedFovCurrent;
+    private float _maxSpeedFovVel;
+    private bool _maxSpeedLinesLatched;
+    private float _fovSpeedSmoothed = -1f;
+    private float _yawRateSmoothed;
+    private float _lateralSmoothed;
+    private Vector3 _lastCamShakeOffset;
+    private GrappleHook _grappleHook;
+    private float _grappleCamY;
+    private float _grappleCamYVel;
     private ParticleSystem _driftPS;
     private bool _driftVfxPlaying;
     private float _driftVfxLingerTimer;
@@ -319,6 +451,7 @@ public class CameraFollow : MonoBehaviour
 
     private void OnDisable()
     {
+        EndObstacleImpactFrames();
         UnsubscribeFromCarBoosts();
         StopDriftVfxParticles();
         ApplyDriftVignette(0f);
@@ -359,13 +492,62 @@ public class CameraFollow : MonoBehaviour
         _driftChargeSmoothed = 0f;
         StopDriftVfxParticles();
         ApplyDriftVignette(0f);
+
+        // Fuel-empty fires OnCrash so boost presentation stops. That is not a crash:
+        // wiping the air camera killed the raise/fall and the landing shake.
+        CarController source = _subscribedCar != null ? _subscribedCar : car;
+        bool fuelEmptyOnly = source != null
+            && source.IsOutOfFuel
+            && !source.IsInCrash
+            && !source.IsReorienting;
+        if (fuelEmptyOnly)
+            return;
+
+        _maxSpeedFovCurrent = 0f;
+        _maxSpeedLinesLatched = false;
+        ResetAirJumpCameraImmediate();
     }
 
     private void SyncBoostPresentation(bool wantPresentation, float dt)
     {
-        _boostFovOffsetTarget = wantPresentation ? Mathf.Max(0f, boostZoomOutDeltaFOV) : 0f;
+        if (_grappleHook == null)
+        {
+            CarController source = car != null ? car : _subscribedCar;
+            if (source != null)
+                _grappleHook = source.GetComponent<GrappleHook>();
+        }
 
-        if (wantPresentation)
+        float tier = 1f;
+        if (wantPresentation && _grappleHook != null && _grappleHook.IsLatched)
+            tier = _grappleHook.FlowTierScale;
+        _boostFovOffsetTarget = wantPresentation ? Mathf.Max(0f, boostZoomOutDeltaFOV) * tier : 0f;
+        UpdateBoostLines(wantPresentation || _maxSpeedLinesLatched, dt);
+    }
+
+    private void UpdateMaxSpeedPresentation(float speed01, float dt)
+    {
+        float onAt = Mathf.Clamp(maxSpeedLinesOn, 0.5f, 1f);
+        float offAt = Mathf.Min(maxSpeedLinesOff, onAt - 0.02f);
+        if (speed01 >= onAt)
+            _maxSpeedLinesLatched = true;
+        else if (speed01 <= offAt)
+            _maxSpeedLinesLatched = false;
+
+        float t = Mathf.Clamp01(Mathf.InverseLerp(Mathf.Min(offAt, 0.5f), 1f, speed01));
+        float fov01 = Mathf.SmoothStep(0f, 1f, t);
+        float fovTarget = Mathf.Max(0f, maxSpeedFovDegrees) * fov01;
+        float ramp = Mathf.Max(0.05f, maxSpeedFovRampSeconds);
+        bool falling = fovTarget < _maxSpeedFovCurrent;
+        // Rise can stay quick. Fade-out settles — a short ramp cannot yank the extra FOV off.
+        float smooth = falling ? Mathf.Max(1.25f, ramp) : ramp * 0.5f;
+        _maxSpeedFovCurrent = Mathf.SmoothDamp(_maxSpeedFovCurrent, fovTarget, ref _maxSpeedFovVel, smooth, Mathf.Infinity, dt);
+        if (_maxSpeedFovCurrent < 0f)
+            _maxSpeedFovCurrent = 0f;
+    }
+
+    private void UpdateBoostLines(bool wantLines, float dt)
+    {
+        if (wantLines)
         {
             _boostVfxLingerTimer = Mathf.Max(0f, boostVfxLingerSeconds);
 
@@ -386,7 +568,6 @@ public class CameraFollow : MonoBehaviour
         if (!_boostVfxPlaying)
             return;
 
-        // Boost just ended: keep emitting through the linger window so the lines trail off instead of cutting out.
         if (_boostVfxLingerTimer > 0f)
         {
             _boostVfxLingerTimer -= dt;
@@ -436,7 +617,6 @@ public class CameraFollow : MonoBehaviour
             : Mathf.Max(0.01f, driftVignetteRampOut);
         _driftVignetteCurrent = Mathf.Lerp(_driftVignetteCurrent, vigTarget, 1f - Mathf.Exp(-dt / vigRamp));
         ApplyDriftVignette(_driftVignetteCurrent);
-
         bool wantLines = enableDriftSpeedLines && drifting;
         if (wantLines)
         {
@@ -577,7 +757,7 @@ public class CameraFollow : MonoBehaviour
         if (!useSpeedBasedFOV || car == null)
             return defaultFOV;
 
-        float speed = car.CurrentSpeed;
+        float speed = _fovSpeedSmoothed >= 0f ? _fovSpeedSmoothed : car.CurrentSpeed;
         float norm = Mathf.InverseLerp(fovSpeedMin, fovSpeedMax, speed);
         return Mathf.Lerp(fovAtMinSpeed, fovAtMaxSpeed, norm);
     }
@@ -594,6 +774,10 @@ public class CameraFollow : MonoBehaviour
 
     private void UpdateDriftFovOffset(float dt)
     {
+        // Hold drift zoom through a barrel roll. Charge and ground contact flicker while the car is sideways.
+        if (car != null && car.IsInAirTrickMode)
+            return;
+
         // Negative FOV = zoom in. Scales with drift charge while actively drifting.
         float driftTarget = car != null && car.IsDrifting
             ? -Mathf.Max(0f, driftZoomInDeltaFOV)
@@ -614,20 +798,36 @@ public class CameraFollow : MonoBehaviour
         if (cam == null || _fovAnimating)
             return;
 
+        if (car != null && car.IsInAirTrickMode)
+        {
+            if (!_suppressAutoFov)
+                cam.fieldOfView = _speedFovCurrent;
+            return;
+        }
+
         if (_subscribedCar != null)
+        {
+            UpdateMaxSpeedPresentation(_subscribedCar.SpeedToMax01, dt);
             SyncBoostPresentation(_subscribedCar.IsBoostPresentationActive, dt);
+        }
 
         UpdateBoostFovOffset(dt);
         UpdateDriftFovOffset(dt);
 
+        // Physics speed steps at the fixed rate; filter it so the FOV doesn't stair-step every frame.
+        float rawSpeed = car != null ? car.CurrentSpeed : 0f;
+        if (_fovSpeedSmoothed < 0f)
+            _fovSpeedSmoothed = rawSpeed;
+        _fovSpeedSmoothed = Mathf.Lerp(_fovSpeedSmoothed, rawSpeed, 1f - Mathf.Exp(-5f * dt));
+
         float baseTarget = useSpeedBasedFOV ? ComputeSpeedFovTarget() : defaultFOV;
 
         float speedNorm = useSpeedBasedFOV && car != null
-            ? Mathf.InverseLerp(fovSpeedMin, fovSpeedMax, car.CurrentSpeed)
+            ? Mathf.InverseLerp(fovSpeedMin, fovSpeedMax, _fovSpeedSmoothed)
             : 0f;
         float boostScale = Mathf.Lerp(1f, 1f - boostFovOffsetSpeedFalloff, speedNorm);
-        float combinedTarget = baseTarget + _boostFovOffsetCurrent * boostScale + _driftFovOffsetCurrent;
-        _speedFovCurrent = Mathf.Lerp(_speedFovCurrent, combinedTarget, speedFovSmooth * dt);
+        float combinedTarget = baseTarget + _boostFovOffsetCurrent * boostScale + _driftFovOffsetCurrent + _airCamFovOffset + _maxSpeedFovCurrent;
+        _speedFovCurrent = Mathf.Lerp(_speedFovCurrent, combinedTarget, 1f - Mathf.Exp(-speedFovSmooth * dt));
 
         if (!_suppressAutoFov)
             cam.fieldOfView = _speedFovCurrent;
@@ -637,6 +837,23 @@ public class CameraFollow : MonoBehaviour
     {
         if (target == null) return;
 
+        // Impact hold: leave the camera exactly where the hit frame put it.
+        if (_impactFramesHeld)
+            return;
+
+        UpdateGrappleCamera(Time.deltaTime);
+
+        // Follow from the unshaken, un-pulled pose so last frame's shake and void-wall
+        // close-up aren't fed back into the chase lerp.
+        transform.position -= _lastCamShakeOffset;
+        _lastCamShakeOffset = Vector3.zero;
+        if (_voidFreeRotValid)
+        {
+            transform.position -= _voidBarrierOffset;
+            transform.rotation = _voidFreeRot;
+        }
+        _voidBarrierOffset = Vector3.zero;
+
         Vector3 fallbackFlat = smoothedForward.sqrMagnitude > 0.0001f
             ? smoothedForward
             : (_prevTargetForwardFlat.sqrMagnitude > 0.0001f ? _prevTargetForwardFlat : Vector3.forward);
@@ -645,7 +862,11 @@ public class CameraFollow : MonoBehaviour
         if (smoothedForward == Vector3.zero)
             smoothedForward = targetForwardFlat;
 
-        _offCenterLagMul = ComputeOffCenterLagMultiplier();
+        // Smoothed: the multiplier reads the camera's own view, so an instant value can feed back and wobble.
+        _offCenterLagMul = Mathf.Lerp(_offCenterLagMul, ComputeOffCenterLagMultiplier(), 1f - Mathf.Exp(-6f * Time.deltaTime));
+
+        UpdateAirJumpCamera(Time.deltaTime);
+        UpdateAirborneSoftLockBlend(Time.deltaTime);
 
         bool inAirTrickMode = enableTrickCameraFreeze && car != null && car.IsInAirTrickMode;
 
@@ -677,7 +898,7 @@ public class CameraFollow : MonoBehaviour
         {
             smoothedForward = _trickLockForward;
             basePos = ComputeTrickPositionFollow();
-            baseRot = _trickLockRotation;
+            baseRot = AirLockDesired(_trickLockRotation, basePos);
         }
         else if (useTrickLockPose && _trickCameraBlend > 0.001f)
         {
@@ -685,7 +906,8 @@ public class CameraFollow : MonoBehaviour
             ComputeNormalFollow(targetForwardFlat, out Vector3 normalPos, out Quaternion normalRot);
             Vector3 trickPos = ComputeTrickPositionFollow();
             basePos = Vector3.Lerp(normalPos, trickPos, blendT);
-            baseRot = Quaternion.Slerp(normalRot, _trickLockRotation, blendT);
+            Quaternion trickAimed = AirLockDesired(_trickLockRotation, basePos);
+            baseRot = Quaternion.Slerp(normalRot, trickAimed, blendT);
         }
         else
         {
@@ -693,9 +915,17 @@ public class CameraFollow : MonoBehaviour
             ComputeNormalFollow(targetForwardFlat, out basePos, out baseRot);
         }
 
+        Vector3 freePos = basePos;
+        Quaternion freeRot = baseRot;
+        ApplyVoidWallBarrier(ref basePos, ref baseRot);
+        _voidBarrierOffset = basePos - freePos;
+        _voidFreeRot = freeRot;
+        _voidFreeRotValid = true;
+
         Vector3 shakeOffset = ComputeShakeOffset(baseRot) + ComputeDriftTremorOffset(baseRot);
 
         transform.position = basePos + shakeOffset;
+        _lastCamShakeOffset = shakeOffset;
         transform.rotation = baseRot;
 
         UpdateFOV(Time.deltaTime);
@@ -722,6 +952,169 @@ public class CameraFollow : MonoBehaviour
                 flat = Vector3.forward;
         }
         return flat.normalized;
+    }
+
+    private Vector3 FollowOffset
+    {
+        get
+        {
+            Vector3 o = offset;
+            o.y += _airCamYOffset + _grappleCamY;
+            return o;
+        }
+    }
+
+    private void UpdateGrappleCamera(float dt)
+    {
+        if (dt <= 0f)
+            return;
+
+        if (_grappleHook == null && car != null)
+            _grappleHook = car.GetComponent<GrappleHook>();
+
+        bool pulling = _grappleHook != null && _grappleHook.IsPulling;
+        float tier = pulling ? _grappleHook.FlowTierScale : 1f;
+        float targetY = pulling ? -Mathf.Max(0f, grapplePullDropY) * tier : 0f;
+        float smooth = pulling
+            ? Mathf.Max(0.02f, grapplePullDropInSeconds)
+            : Mathf.Max(0.05f, grapplePullDropOutSeconds);
+        _grappleCamY = Mathf.SmoothDamp(_grappleCamY, targetY, ref _grappleCamYVel, smooth, Mathf.Infinity, dt);
+        if (!pulling && Mathf.Abs(_grappleCamY) < 0.001f)
+        {
+            _grappleCamY = 0f;
+            _grappleCamYVel = 0f;
+        }
+    }
+
+    private void ResetAirJumpCameraImmediate()
+    {
+        _airCamYOffset = 0f;
+        _airCamFovOffset = 0f;
+        _airCamWasGrounded = true;
+        _airCamHadJump = false;
+        _airCamLastVy = 0f;
+        _airCamJumpSpeed = 0f;
+        _landingPunchPhase = 0;
+        _landingPunchElapsed = 0f;
+        _landingPunchTargetY = 0f;
+    }
+
+    private void UpdateAirJumpCamera(float dt)
+    {
+        if (dt <= 0f) return;
+        if (car != null && car.IsInAirTrickMode)
+            return;
+
+        bool crashLocked = car != null && (car.IsInCrash || car.IsReorienting);
+        bool grounded = car == null || car.IsGrounded;
+        float airTime = car != null ? car.AirborneSeconds : 0f;
+        float vy = car != null ? car.VerticalSpeed : 0f;
+        // Ramp-lip / trick grounded flicker still has upward speed — not a landing.
+        bool stillRising = vy > 1.75f;
+
+        if (!grounded || stillRising)
+        {
+            _airCamLastVy = vy;
+            if (car != null)
+                _airCamJumpSpeed = Mathf.Max(_airCamJumpSpeed, car.CurrentSpeed);
+        }
+
+        bool jumpAir = enableAirJumpCamera
+            && car != null
+            && !crashLocked
+            && ((!grounded && airTime >= airCamMinAirborneSeconds) || (_airCamHadJump && stillRising));
+
+        float speed01 = AirJumpSpeed01(_airCamJumpSpeed);
+
+        float yTarget = 0f;
+        float fovTarget = 0f;
+        if (jumpAir)
+        {
+            _airCamHadJump = true;
+            float rise01 = Mathf.InverseLerp(-airCamVertRef, airCamVertRef, vy);
+            float riseY = Mathf.Lerp(airCamRiseYMin, airCamRiseYMax, speed01);
+            float dropY = Mathf.Lerp(airCamDropYMin, airCamDropYMax, speed01);
+            // Climbing (rise01 = 1) uses the downward pose. Falling uses the upward pose.
+            yTarget = Mathf.Lerp(riseY, dropY, rise01);
+            fovTarget = airCamFovKick * Mathf.Lerp(0.45f, 1f, speed01) * Mathf.Lerp(0.3f, 1f, rise01);
+        }
+
+        bool justLanded = enableAirJumpCamera
+            && grounded
+            && !stillRising
+            && !_airCamWasGrounded
+            && _airCamHadJump
+            && !crashLocked;
+        if (justLanded)
+        {
+            float strength = Mathf.Lerp(airCamShakeStrengthMin, airCamShakeStrengthMax, speed01);
+            StartShake(airCamLandingShakeDuration, strength, airCamLandingShakeVibrato, airCamLandingShakeRandomness);
+
+            float punchY = Mathf.Lerp(airCamLandingPunchYMin, airCamLandingPunchYMax, speed01);
+            _landingPunchTargetY = _airCamYOffset + punchY;
+            _airCamYOffset = Mathf.Lerp(_airCamYOffset, _landingPunchTargetY, 0.65f);
+            _landingPunchPhase = 1;
+            _landingPunchElapsed = 0f;
+        }
+
+        if (crashLocked && _landingPunchPhase != 0)
+        {
+            _landingPunchPhase = 0;
+            _landingPunchElapsed = 0f;
+            _landingPunchTargetY = 0f;
+        }
+
+        _airCamWasGrounded = grounded && !stillRising;
+        if (grounded && !stillRising)
+        {
+            _airCamHadJump = false;
+            _airCamJumpSpeed = 0f;
+        }
+
+        float fovRamp = jumpAir ? airCamBlendInSeconds : airCamBlendOutSeconds;
+        float fovT = 1f - Mathf.Exp(-dt / Mathf.Max(0.05f, fovRamp));
+        _airCamFovOffset = Mathf.Lerp(_airCamFovOffset, fovTarget, fovT);
+
+        if (_landingPunchPhase == 1)
+        {
+            float remain = Mathf.Max(0.0001f, airCamLandingPunchInSeconds - _landingPunchElapsed);
+            _airCamYOffset = Mathf.MoveTowards(_airCamYOffset, _landingPunchTargetY,
+                Mathf.Abs(_landingPunchTargetY - _airCamYOffset) * (dt / remain));
+            _landingPunchElapsed += dt;
+            if (_landingPunchElapsed >= airCamLandingPunchInSeconds
+                || Mathf.Abs(_airCamYOffset - _landingPunchTargetY) <= 0.008f)
+            {
+                _airCamYOffset = _landingPunchTargetY;
+                _landingPunchPhase = 2;
+                _landingPunchElapsed = 0f;
+            }
+            return;
+        }
+
+        if (_landingPunchPhase == 2)
+        {
+            float yT = 1f - Mathf.Exp(-dt / Mathf.Max(0.05f, airCamLandingPunchOutSeconds));
+            _airCamYOffset = Mathf.Lerp(_airCamYOffset, 0f, yT);
+            _landingPunchElapsed += dt;
+            if (_landingPunchElapsed >= airCamLandingPunchOutSeconds && Mathf.Abs(_airCamYOffset) <= 0.01f)
+            {
+                _airCamYOffset = 0f;
+                _landingPunchPhase = 0;
+                _landingPunchElapsed = 0f;
+            }
+            return;
+        }
+
+        float yRamp = jumpAir ? airCamBlendInSeconds : airCamBlendOutSeconds;
+        float yTBlend = 1f - Mathf.Exp(-dt / Mathf.Max(0.05f, yRamp));
+        _airCamYOffset = Mathf.Lerp(_airCamYOffset, yTarget, yTBlend);
+    }
+
+    private float AirJumpSpeed01(float speed)
+    {
+        float min = airCamSpeedMin;
+        float max = Mathf.Max(min + 0.01f, airCamSpeedMax);
+        return Mathf.InverseLerp(min, max, speed);
     }
 
     private void CaptureTrickCameraLock()
@@ -756,7 +1149,7 @@ public class CameraFollow : MonoBehaviour
     private Vector3 ComputeTrickPositionFollow()
     {
         Quaternion lockYaw = Quaternion.LookRotation(_trickLockForward, Vector3.up);
-        Vector3 desiredPos = target.position + lockYaw * offset;
+        Vector3 desiredPos = target.position + lockYaw * FollowOffset;
         float follow = positionFollowSpeed * _offCenterLagMul;
         return Vector3.Lerp(transform.position, desiredPos, follow * Time.deltaTime);
     }
@@ -832,7 +1225,7 @@ public class CameraFollow : MonoBehaviour
 
         Quaternion yawOnly = Quaternion.LookRotation(smoothedForward, Vector3.up);
 
-        Vector3 desiredPos = target.position + yawOnly * offset;
+        Vector3 desiredPos = target.position + yawOnly * FollowOffset;
         basePos = Vector3.Lerp(transform.position, desiredPos, effectivePositionFollow * Time.deltaTime);
 
         Vector3 e = yawOnly.eulerAngles;
@@ -844,7 +1237,8 @@ public class CameraFollow : MonoBehaviour
             float signedYawDelta = Vector3.SignedAngle(_prevTargetForwardFlat, targetForwardFlat, Vector3.up);
             signedYawDelta = Mathf.Clamp(signedYawDelta, -45f, 45f);
             float yawRateDegPerSec = signedYawDelta / Mathf.Max(1e-6f, Time.deltaTime);
-            float yawNorm = Mathf.Clamp(yawRateDegPerSec / zRollYawRateDivisor, -1f, 1f);
+            _yawRateSmoothed = Mathf.Lerp(_yawRateSmoothed, yawRateDegPerSec, 1f - Mathf.Exp(-8f * Time.deltaTime));
+            float yawNorm = Mathf.Clamp(_yawRateSmoothed / zRollYawRateDivisor, -1f, 1f);
 
             float sign = invertZRoll ? -1f : 1f;
             float baseRoll = yawNorm * zRollScale * 180f * sign;
@@ -854,39 +1248,25 @@ public class CameraFollow : MonoBehaviour
             float signedTiltTarget = 0f;
             if (driftingNow)
             {
-                int driftDir = car.DriftSteerDirectionSign;
-                float intensity = Mathf.Clamp01(car.DriftSteerIntensity);
-                if (driftDir != 0)
-                    signedTiltTarget = driftDir * intensity;
+                signedTiltTarget = car.DriftSignedTurn;
             }
 
-            float tiltSpeed;
-            if (!driftingNow)
-            {
-                tiltSpeed = driftTiltReleaseSpeed;
-            }
-            else
-            {
-                bool easingTowardNeutral = Mathf.Abs(signedTiltTarget) < Mathf.Abs(_driftRollSigned) - 0.001f;
-                bool crossingSides = Mathf.Abs(_driftRollSigned) > 0.01f
-                    && Mathf.Abs(signedTiltTarget) > 0.01f
-                    && Mathf.Sign(_driftRollSigned) != Mathf.Sign(signedTiltTarget);
-
-                if (crossingSides)
-                    tiltSpeed = driftTiltChangeSpeed * driftTiltCrossfadeSpeedMult;
-                else if (easingTowardNeutral)
-                    tiltSpeed = driftTiltNeutralSpeed;
-                else
-                    tiltSpeed = driftTiltChangeSpeed;
-            }
-
-            _driftRollSigned = Mathf.MoveTowards(
+            // One follow the whole drift, including the reversal. Separate speeds
+            // (slow unwind, then a fast cross) whip the roll as the turn changes sides.
+            float tiltSmooth = driftingNow
+                ? Mathf.Clamp(0.6f / Mathf.Max(0.5f, driftTiltChangeSpeed), 0.08f, 0.35f)
+                : Mathf.Max(0.25f, 1f / Mathf.Max(0.2f, driftTiltReleaseSpeed));
+            _driftRollSigned = Mathf.SmoothDamp(
                 _driftRollSigned,
-                signedTiltTarget,
-                Mathf.Max(0.01f, tiltSpeed) * Time.deltaTime);
-
+                Mathf.Clamp(signedTiltTarget, -1f, 1f),
+                ref _driftRollVel,
+                tiltSmooth,
+                Mathf.Infinity,
+                Time.deltaTime);
             float rollTarget;
-            if (Mathf.Abs(_driftRollSigned) > 0.001f)
+            // Stay on the drift bank through 0. The yaw-rate roll is a different angle,
+            // and swapping to it for the center frames is a visible pop.
+            if (driftingNow || Mathf.Abs(_driftRollSigned) > 0.001f)
             {
                 // Hard steer into the drift → maxDriftRollDegrees; ease / flip → scales with signed tilt.
                 rollTarget = sign * (maxDriftRollDegrees * _driftRollSigned);
@@ -899,7 +1279,9 @@ public class CameraFollow : MonoBehaviour
                 if (rb != null)
                 {
                     float lateralVel = Vector3.Dot(rb.velocity, target.right);
-                    lateralFactor = Mathf.Clamp01(Mathf.Abs(lateralVel) / lateralVelocityNormalization);
+                    float lateralRaw = Mathf.Clamp01(Mathf.Abs(lateralVel) / lateralVelocityNormalization);
+                    _lateralSmoothed = Mathf.Lerp(_lateralSmoothed, lateralRaw, 1f - Mathf.Exp(-8f * Time.deltaTime));
+                    lateralFactor = _lateralSmoothed;
                 }
 
                 float rollAmp = 1f + (driftInfluence * lateralFactor);
@@ -915,8 +1297,174 @@ public class CameraFollow : MonoBehaviour
         }
 
         e.z = rollAngle;
-        Quaternion desiredRot = Quaternion.Euler(e);
+        Quaternion desiredRot = AirLockDesired(Quaternion.Euler(e), basePos);
         baseRot = Quaternion.Slerp(transform.rotation, desiredRot, effectiveRotationFollow * Time.deltaTime);
+    }
+
+    private void UpdateAirborneSoftLockBlend(float dt)
+    {
+        bool airborne = car != null
+            && !car.IsGrounded
+            && car.AirborneSeconds >= airSoftLockMinAirborneSeconds;
+        float target = airborne ? Mathf.Clamp01(airSoftLockStrength) : 0f;
+        float smooth = Mathf.Max(0.05f, airSoftLockSmoothSeconds);
+        _airSoftLockBlend = Mathf.SmoothDamp(
+            _airSoftLockBlend,
+            target,
+            ref _airSoftLockVel,
+            smooth,
+            Mathf.Infinity,
+            dt);
+        if (!airborne && _airSoftLockBlend < 0.001f)
+        {
+            _airSoftLockBlend = 0f;
+            _airSoftLockVel = 0f;
+        }
+    }
+
+    /// <summary>
+    /// Mix the chase angle toward a look at the car prefab's first child.
+    /// The blend is the lock amount itself (0.25 stays a quarter of the way there),
+    /// so it does not tighten further on later frames.
+    /// </summary>
+    private Quaternion AirLockDesired(Quaternion chaseDesired, Vector3 fromPos)
+    {
+        if (_airSoftLockBlend <= 0.0001f || target == null)
+            return chaseDesired;
+
+        Transform aim = VoidWallAimPoint();
+        Vector3 toCar = aim.position - fromPos;
+        if (toCar.sqrMagnitude < 0.04f)
+            return chaseDesired;
+
+        Quaternion look = Quaternion.LookRotation(toCar, Vector3.up);
+        return Quaternion.Slerp(chaseDesired, look, _airSoftLockBlend);
+    }
+
+    /// <summary>
+    /// Hold the frame when the tank first runs dry, then let time resume.
+    /// <paramref name="holdMultiplier"/> is 2 when a crash emptied the tank.
+    /// A pause that is already up (results, menu) is left alone.
+    /// </summary>
+    public void PlayOutOfFuelImpactFrames(float holdMultiplier = 1f)
+    {
+        if (_impactFramesCR != null)
+            return;
+        if (TimeScaleHub.IsPaused)
+            return;
+
+        float hold = Mathf.Max(0f, impactFramesMaxSeconds) * Mathf.Max(1f, holdMultiplier);
+        if (hold <= 0.0001f)
+            return;
+
+        _impactFramesCR = StartCoroutine(ImpactFramesRoutine(hold));
+    }
+
+    private IEnumerator ImpactFramesRoutine(float holdSeconds)
+    {
+        // One rendered frame of the empty-tank static, then the hold.
+        ImpactStaticLocked = true;
+        yield return null;
+        _impactFramesHeld = true;
+        ImpactFramesHeld = true;
+        TimeScaleHub.BeginPause(this);
+        yield return new WaitForSecondsRealtime(holdSeconds);
+        _impactFramesCR = null;
+        ReleaseObstacleImpactPause();
+    }
+
+    private void EndObstacleImpactFrames()
+    {
+        if (_impactFramesCR != null)
+        {
+            StopCoroutine(_impactFramesCR);
+            _impactFramesCR = null;
+        }
+        ReleaseObstacleImpactPause();
+    }
+
+    private void ReleaseObstacleImpactPause()
+    {
+        ImpactFramesHeld = false;
+        ImpactStaticLocked = false;
+        if (!_impactFramesHeld)
+            return;
+        _impactFramesHeld = false;
+        TimeScaleHub.EndPause(this);
+    }
+
+    /// <summary>
+    /// While the default chase pose would sit inside the wall, ease the camera forward
+    /// toward a closer pose. It stops well behind the car and lets the wall pass.
+    /// Both the move in and the return ease over Void Wall Pose Smooth seconds.
+    /// </summary>
+    private void ApplyVoidWallBarrier(ref Vector3 basePos, ref Quaternion baseRot)
+    {
+        float dt = Time.deltaTime;
+        if (dt < 1e-5f)
+            dt = Time.unscaledDeltaTime;
+
+        float rawPull = 0f;
+        var wall = RacingVoidWall.Instance;
+        Vector3 origin = default;
+        Vector3 planeFwd = Vector3.forward;
+        bool havePlane = wall != null && target != null
+            && wall.TryGetCameraStopPlane(out origin, out planeFwd);
+
+        if (havePlane)
+        {
+            Vector3 chaseFwd = smoothedForward.sqrMagnitude > 1e-6f
+                ? smoothedForward.normalized
+                : FlattenForward(target.forward, Vector3.forward);
+            Quaternion yawOnly = Quaternion.LookRotation(chaseFwd, Vector3.up);
+            Vector3 desired = target.position + yawOnly * FollowOffset;
+
+            float height = desired.y - target.position.y;
+            if (height < 0.5f)
+                height = Mathf.Max(0.5f, offset.y);
+
+            float drop = Mathf.Max(0f, voidWallCloseDrop);
+            float minY = target.position.y + 0.5f;
+            // Past this distance the wall is allowed to sweep by the camera.
+            float behind = Mathf.Max(0f, voidWallMinBack);
+            Vector3 parked = target.position - chaseFwd * behind;
+            parked.y = Mathf.Max(minY, target.position.y + height - drop);
+
+            float gap = Mathf.Max(0.35f, voidWallClearance);
+            float sideDesired = Vector3.Dot(desired - origin, planeFwd);
+            float slide = Mathf.Max(0.8f, Vector3.Dot(chaseFwd, desired - parked));
+            rawPull = Mathf.Clamp01((gap - sideDesired) / slide);
+            if (rawPull > 0f)
+                _voidHoldLocal = parked - target.position;
+        }
+
+        float smooth = Mathf.Clamp(voidWallPoseSmooth, 0.35f, 1.6f);
+        _voidWallPull = Mathf.SmoothDamp(_voidWallPull, rawPull, ref _voidWallPullVel, smooth, Mathf.Infinity, dt);
+        if (_voidWallPull < 0.001f && rawPull <= 0f)
+        {
+            _voidWallPull = 0f;
+            _voidWallPullVel = 0f;
+            return;
+        }
+
+        Vector3 held = target.position + _voidHoldLocal;
+        basePos = Vector3.Lerp(basePos, held, _voidWallPull);
+
+        Transform aimPoint = VoidWallAimPoint();
+        Vector3 toCar = aimPoint.position - basePos;
+        if (toCar.sqrMagnitude < 0.04f)
+            return;
+
+        float bend = _voidWallPull * _voidWallPull * (3f - 2f * _voidWallPull);
+        Quaternion look = Quaternion.LookRotation(toCar, Vector3.up);
+        baseRot = Quaternion.Slerp(baseRot, look, bend);
+    }
+
+    private Transform VoidWallAimPoint()
+    {
+        if (_voidAimChild == null || _voidAimChild.parent != target)
+            _voidAimChild = target.childCount > 0 ? target.GetChild(0) : target;
+        return _voidAimChild;
     }
 
     /// <summary>
@@ -1049,6 +1597,9 @@ public class CameraFollow : MonoBehaviour
         _wasInAirTrickMode = false;
         _postTrickReleaseActive = false;
         _offCenterLagMul = 1f;
+        _airSoftLockBlend = 0f;
+        _airSoftLockVel = 0f;
+        ResetAirJumpCameraImmediate();
         if (car == null && t != null)
             car = t.GetComponent<CarController>() ?? t.GetComponentInParent<CarController>();
 
@@ -1066,12 +1617,17 @@ public class CameraFollow : MonoBehaviour
     {
         if (target == null) return;
 
+        ResetAirJumpCameraImmediate();
+        EndObstacleImpactFrames();
+        _airSoftLockBlend = 0f;
+        _airSoftLockVel = 0f;
+
         Vector3 flat = FlattenForward(target.forward, Vector3.forward);
         smoothedForward = flat;
         _prevTargetForwardFlat = flat;
 
         Quaternion yawOnly = Quaternion.LookRotation(smoothedForward, Vector3.up);
-        Vector3 desiredPos = target.position + yawOnly * offset;
+        Vector3 desiredPos = target.position + yawOnly * FollowOffset;
 
         Vector3 e = yawOnly.eulerAngles;
         e.x = cameraPitch;
@@ -1080,6 +1636,11 @@ public class CameraFollow : MonoBehaviour
 
         transform.position = desiredPos;
         transform.rotation = desiredRot;
+        _lastCamShakeOffset = Vector3.zero;
+        _fovSpeedSmoothed = -1f;
+        _yawRateSmoothed = 0f;
+        _lateralSmoothed = 0f;
+        _maxSpeedFovVel = 0f;
 
         // Clear residual motion / FX state from the previous run end.
         EndPersistentShake();
@@ -1088,6 +1649,7 @@ public class CameraFollow : MonoBehaviour
         ClearForcedFovImmediate();
         _currentZRoll = 0f;
         _driftRollSigned = 0f;
+        _driftRollVel = 0f;
         _driftLagSharpnessBlend = 0f;
         _turnLagSharpnessBlend = 0f;
         _driftTremorBlend = 0f;
@@ -1098,6 +1660,31 @@ public class CameraFollow : MonoBehaviour
 
         if (car == null)
             car = target.GetComponent<CarController>() ?? target.GetComponentInParent<CarController>();
+    }
+
+    /// <summary>
+    /// Landing of a soft-crash hop. Full strength at 2 units from the car, none at 25 or farther.
+    /// </summary>
+    public void ShakeSoftCrashHopLanding(Vector3 impactWorldPos)
+    {
+        Transform player = car != null ? car.transform : target;
+        if (player == null && GameManager_Racing.Instance != null && GameManager_Racing.Instance.ActiveCar != null)
+            player = GameManager_Racing.Instance.ActiveCar.transform;
+        if (player == null)
+            return;
+
+        float dist = Vector3.Distance(player.position, impactWorldPos);
+        const float inner = 2f;
+        const float outer = 25f;
+        if (dist >= outer)
+            return;
+
+        float closeness = 1f - Mathf.InverseLerp(inner, outer, dist);
+        float strength = softCrashHopShakeStrength * closeness;
+        if (strength <= 0.0001f)
+            return;
+
+        StartShake(softCrashHopShakeDuration, strength, softCrashHopShakeVibrato, softCrashHopShakeRandomness);
     }
 
     public void StartShake(float duration, float strength, int vibrato, float randomness)
@@ -1363,7 +1950,7 @@ public class CameraFollow : MonoBehaviour
     private float GetBaselineFov()
     {
         return useSpeedBasedFOV
-            ? ComputeSpeedFovTarget() + _boostFovOffsetCurrent + _driftFovOffsetCurrent
+            ? ComputeSpeedFovTarget() + _boostFovOffsetCurrent + _driftFovOffsetCurrent + _airCamFovOffset
             : defaultFOV;
     }
 

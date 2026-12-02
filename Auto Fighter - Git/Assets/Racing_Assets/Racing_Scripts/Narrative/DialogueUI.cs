@@ -111,6 +111,9 @@ public class DialogueUI : MonoBehaviour
     /// <summary>Dialogue canvas (sort order / parenting for tutorial pierce-through).</summary>
     public Canvas HostCanvas => GetComponent<Canvas>();
 
+    /// <summary>Body text whose font the fuel warning copies.</summary>
+    public TMP_Text DialogueBodyText => dialogueText;
+
     /// <summary>
     /// Keep the box under sealed/opening goo; restore overlay sort once the iris is gone.
     /// </summary>

@@ -57,6 +57,9 @@ public class TrackFuelSpawner : MonoBehaviour
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
         RebuildPath();
@@ -182,13 +185,18 @@ public class TrackFuelSpawner : MonoBehaviour
         if (_totalLength <= 0f || _maxSlotIndex <= 0) return;
 
         float playerDist = GetPlayerDistanceAlongPath();
-        float despawnStart = Mathf.Clamp(playerDist - despawnBehindDistance, 0f, _totalLength);
+        float despawnStart = VoidWallWorldCull.DespawnBeforeAlong(playerDist, despawnBehindDistance);
 
         _toRemove.Clear();
         foreach (var kvp in _activeBySlot)
         {
             float slotDist = kvp.Key * pickupSpacing;
-            if (slotDist < despawnStart)
+            if (kvp.Value && VoidWallWorldCull.HasWorldPassedDeathPoint(kvp.Value.transform.position))
+            {
+                Destroy(kvp.Value);
+                _toRemove.Add(kvp.Key);
+            }
+            else if (slotDist < despawnStart)
             {
                 if (kvp.Value) Destroy(kvp.Value);
                 _toRemove.Add(kvp.Key);

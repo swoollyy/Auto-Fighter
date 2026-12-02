@@ -208,6 +208,8 @@ public class ProceduralTrackGenerator : MonoBehaviour
     [SerializeField] private float uvTiling = 0.1f;
     [Tooltip("Use segment junction points (where turns happen) for the visual road mesh instead of segment centers. Keeps lane markings aligned at segment joins.")]
     [SerializeField] private bool meshFromSegmentJunctions = true;
+    [Tooltip("Runtime road is split into these along-track slices so the void wall can drop passed mesh/colliders.")]
+    [SerializeField, Min(15f)] private float roadMeshChunkMeters = 40f;
 
     [Header("Path Smoothing (Visual Only)")]
     [SerializeField] private bool useSmoothing = false;
@@ -435,6 +437,16 @@ public class ProceduralTrackGenerator : MonoBehaviour
         dst.AddRange(path);
     }
 
+    /// <summary>
+    /// Drops road mesh chunks and hidden segment prefabs that have passed the void-wall death plane.
+    /// Path sampling data is kept so movers/spawners can still query the original centerline.
+    /// </summary>
+    public void CullBehindAlongTrack(float deathAlong)
+    {
+        CullRoadChunksBehind(deathAlong);
+        CullSegmentsBehind(deathAlong);
+    }
+
     // Fired when a full, valid track (no abort) is finished generating (after retries).
     public event Action<ProceduralTrackGenerator> OnTrackGeneratedSuccessfully;
 
@@ -446,6 +458,20 @@ public class ProceduralTrackGenerator : MonoBehaviour
     private MeshCollider _meshCollider;
 
     private readonly List<Transform> _spawnedSegments = new List<Transform>();
+    private readonly List<float> _segmentAlong = new List<float>();
+    private float _committedAlong;
+    private int _segmentCullCursor;
+
+    private struct RoadMeshChunk
+    {
+        public GameObject go;
+        public float endAlong;
+    }
+
+    private readonly List<RoadMeshChunk> _roadChunks = new List<RoadMeshChunk>(64);
+    private Transform _roadChunksRoot;
+    private int _chunkCullCursor;
+    private bool _authoringRoadHidden;
     private readonly List<Vector3> _pathPoints = new List<Vector3>();
     /// <summary>Segment start/end corners used for the road mesh (turns occur at these points).</summary>
     private readonly List<Vector3> _junctionPathPoints = new List<Vector3>();
@@ -528,7 +554,8 @@ public class ProceduralTrackGenerator : MonoBehaviour
 
         if (success)
         {
-            terrainAroundFlatRoad?.ApplyFromTrackSync(this);
+            if (terrainAroundFlatRoad != null && terrainAroundFlatRoad.isActiveAndEnabled)
+                terrainAroundFlatRoad.ApplyFromTrackSync(this);
             // Grass is applied once by GameManager after spawn/physics sync.
             OnTrackGeneratedSuccessfully?.Invoke(this);
         }
@@ -557,17 +584,24 @@ public class ProceduralTrackGenerator : MonoBehaviour
                 : "Sculpting hills near road...";
             yield return null;
 
-            if (terrainAroundFlatRoad != null && terrainAroundFlatRoad.SpreadWorkAcrossFrames)
+            if (terrainAroundFlatRoad != null && terrainAroundFlatRoad.isActiveAndEnabled)
             {
-                IEnumerator sculpt = terrainAroundFlatRoad.ApplyFromTrackAsync(this);
-                while (sculpt.MoveNext())
-                    yield return sculpt.Current;
-            }
-            else
-                terrainAroundFlatRoad?.ApplyFromTrackSync(this);
+                if (terrainAroundFlatRoad.SpreadWorkAcrossFrames)
+                {
+                    IEnumerator sculpt = terrainAroundFlatRoad.ApplyFromTrackAsync(this);
+                    while (sculpt.MoveNext())
+                    {
+                        if (!terrainAroundFlatRoad.isActiveAndEnabled)
+                            break;
+                        yield return sculpt.Current;
+                    }
+                }
+                else
+                    terrainAroundFlatRoad.ApplyFromTrackSync(this);
 
-            if (terrainAroundFlatRoad != null && terrainAroundFlatRoad.LastSculptedTerrainCount > 0)
-                GenerationStatusMessage = $"Terrain ready ({terrainAroundFlatRoad.LastSculptedTerrainCount} planes).";
+                if (terrainAroundFlatRoad.LastSculptedTerrainCount > 0)
+                    GenerationStatusMessage = $"Terrain ready ({terrainAroundFlatRoad.LastSculptedTerrainCount} planes).";
+            }
 
             // Grass is applied once by GameManager after spawn/physics sync (avoids double paint).
             OnTrackGeneratedSuccessfully?.Invoke(this);
@@ -786,6 +820,9 @@ public class ProceduralTrackGenerator : MonoBehaviour
         _pathPoints.Clear();
         _junctionPathPoints.Clear();
         _spawnedSegments.Clear();
+        _segmentAlong.Clear();
+        _committedAlong = 0f;
+        _segmentCullCursor = 0;
         _segments2D.Clear();
         _abortedGeneration = false;
         _lastBuildFailReason = "";
@@ -841,10 +878,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
         if (!_abortedGeneration && generateRoadMesh)
             BuildRoadMeshFromPath();
         else if (!generateRoadMesh)
-        {
-            if (_meshFilter != null) _meshFilter.sharedMesh = null;
-            if (_meshCollider != null) _meshCollider.sharedMesh = null;
-        }
+            ReleaseAuthoringRoadMesh();
 
         return !_abortedGeneration && _pathPoints.Count > 1;
     }
@@ -3123,6 +3157,9 @@ public class ProceduralTrackGenerator : MonoBehaviour
                 DestroyImmediateSafe(_spawnedSegments[i].gameObject);
         }
         _spawnedSegments.Clear();
+        _segmentAlong.Clear();
+        _committedAlong = 0f;
+        _segmentCullCursor = 0;
     }
 #if false
         string failReason = "";
@@ -3288,8 +3325,65 @@ public class ProceduralTrackGenerator : MonoBehaviour
     private static void DestroyImmediateSafe(GameObject go)
     {
         if (go == null) return;
+        ReleaseRuntimeMeshesOn(go);
         if (Application.isPlaying) Object.Destroy(go);
         else Object.DestroyImmediate(go);
+    }
+
+    // Instance ids of meshes from new Mesh() in this generator. DontSave is not a safe
+    // signal: the built-in cube on Road_Segment carries those bits too, and Destroy on it
+    // logs "Destroying assets is not permitted".
+    private static readonly HashSet<int> _ownedRuntimeMeshIds = new HashSet<int>();
+
+    private static void OwnRuntimeMesh(Mesh mesh)
+    {
+        if (mesh == null) return;
+        mesh.hideFlags = HideFlags.DontSave;
+        _ownedRuntimeMeshIds.Add(mesh.GetInstanceID());
+    }
+
+    /// <summary>
+    /// Meshes built with <c>new Mesh</c> are not freed when their object is destroyed.
+    /// Only meshes passed through <see cref="OwnRuntimeMesh"/> are released.
+    /// </summary>
+    private static void ReleaseRuntimeMeshesOn(GameObject go)
+    {
+        if (go == null) return;
+        MeshFilter[] filters = go.GetComponentsInChildren<MeshFilter>(true);
+        for (int i = 0; i < filters.Length; i++)
+        {
+            MeshFilter mf = filters[i];
+            if (mf == null) continue;
+            Mesh mesh = mf.sharedMesh;
+            MeshCollider col = mf.GetComponent<MeshCollider>();
+            if (col != null && col.sharedMesh == mesh)
+                col.sharedMesh = null;
+            mf.sharedMesh = null;
+            ReleaseRuntimeMesh(mesh);
+        }
+    }
+
+    private static void ReleaseRuntimeMesh(Mesh mesh)
+    {
+        if (mesh == null || !_ownedRuntimeMeshIds.Remove(mesh.GetInstanceID()))
+            return;
+
+        // Editor play mode treats Object.Destroy on a Mesh as asset destruction.
+#if UNITY_EDITOR
+        Object.DestroyImmediate(mesh);
+#else
+        Object.Destroy(mesh);
+#endif
+    }
+
+    private void ReleaseAuthoringRoadMesh()
+    {
+        if (_meshCollider != null)
+            _meshCollider.sharedMesh = null;
+        if (_meshFilter == null) return;
+        Mesh mesh = _meshFilter.sharedMesh;
+        _meshFilter.sharedMesh = null;
+        ReleaseRuntimeMesh(mesh);
     }
 
     private void CommitSegmentTo(Vector2 a, Vector2 b, float y)
@@ -3309,12 +3403,12 @@ public class ProceduralTrackGenerator : MonoBehaviour
             _spawnedSegments.Add(seg.transform);
             int roadLayer = LayerMask.NameToLayer("Road");
             if (roadLayer >= 0) seg.layer = roadLayer;
-            foreach (var rend in seg.GetComponentsInChildren<Renderer>(true))
-            {
-                if (rend != null)
-                    rend.enabled = false;
-            }
+            DisableHiddenSegmentCollisionAndDraw(seg);
         }
+
+        float segLen = delta.magnitude;
+        _committedAlong += segLen;
+        _segmentAlong.Add(_committedAlong - segLen * 0.5f);
 
         _pathPoints.Add(centerPos);
         if (_junctionPathPoints.Count == 0)
@@ -3614,12 +3708,10 @@ public class ProceduralTrackGenerator : MonoBehaviour
         _spawnedSegments.Add(seg.transform);
 
         seg.layer = LayerMask.NameToLayer("Road");
+        DisableHiddenSegmentCollisionAndDraw(seg);
 
-        foreach (var rend in seg.GetComponentsInChildren<Renderer>(true))
-        {
-            if (rend != null)
-                rend.enabled = false;
-        }
+        _committedAlong += length;
+        _segmentAlong.Add(_committedAlong - length * 0.5f);
 
         _pathPoints.Add(centerPos);
 
@@ -3636,6 +3728,30 @@ public class ProceduralTrackGenerator : MonoBehaviour
         _lastCommittedYaw = yawDeg;
         RefreshRecentFlowHeading();
         RefreshFlowGoalIfReached();
+    }
+
+    /// <summary>
+    /// Hidden layout tiles must not collide — leftover box/mesh colliders snag the car
+    /// at every segment join under the visual road mesh.
+    /// </summary>
+    private static void DisableHiddenSegmentCollisionAndDraw(GameObject seg)
+    {
+        if (seg == null)
+            return;
+
+        var rends = seg.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < rends.Length; i++)
+        {
+            if (rends[i] != null)
+                rends[i].enabled = false;
+        }
+
+        var cols = seg.GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < cols.Length; i++)
+        {
+            if (cols[i] != null)
+                cols[i].enabled = false;
+        }
     }
 
     // ================================================================
@@ -6040,20 +6156,23 @@ public class ProceduralTrackGenerator : MonoBehaviour
             EditorApplication.delayCall += () =>
             {
                 foreach (var seg in _spawnedSegments)
-                    if (seg != null)
-                        Object.DestroyImmediate(seg.gameObject);
+                {
+                    if (seg == null) continue;
+                    ReleaseRuntimeMeshesOn(seg.gameObject);
+                    Object.DestroyImmediate(seg.gameObject);
+                }
 
                 foreach (Transform child in transform)
-                    if (child != null)
-                        Object.DestroyImmediate(child.gameObject);
+                {
+                    if (child == null) continue;
+                    ReleaseRuntimeMeshesOn(child.gameObject);
+                    Object.DestroyImmediate(child.gameObject);
+                }
 
                 _spawnedSegments.Clear();
+                ResetRoadCullState();
 
-                if (_meshFilter != null && _meshFilter.sharedMesh != null)
-                    DestroyImmediate(_meshFilter.sharedMesh);
-
-                if (_meshCollider != null)
-                    _meshCollider.sharedMesh = null;
+                ReleaseAuthoringRoadMesh();
 
                 _pathPoints.Clear();
                 _junctionPathPoints.Clear();
@@ -6063,15 +6182,16 @@ public class ProceduralTrackGenerator : MonoBehaviour
         }
 #endif
         foreach (Transform child in transform)
+        {
+            if (child == null) continue;
+            ReleaseRuntimeMeshesOn(child.gameObject);
             Destroy(child.gameObject);
+        }
 
         _spawnedSegments.Clear();
+        ResetRoadCullState();
 
-        if (_meshFilter != null && _meshFilter.sharedMesh != null)
-            Destroy(_meshFilter.sharedMesh);
-
-        if (_meshCollider != null)
-            _meshCollider.sharedMesh = null;
+        ReleaseAuthoringRoadMesh();
 
         _pathPoints.Clear();
         _junctionPathPoints.Clear();
@@ -6188,10 +6308,217 @@ public class ProceduralTrackGenerator : MonoBehaviour
 
         m.RecalculateNormals();
         m.RecalculateBounds();
+        OwnRuntimeMesh(m);
 
+        ReleaseAuthoringRoadMesh();
         _meshFilter.sharedMesh = m;
         if (_meshCollider != null)
             _meshCollider.sharedMesh = m;
+
+        BuildRoadChunks(verts, uvs, uv2s, tangents, cumulative, count);
+    }
+
+    private void ResetRoadCullState()
+    {
+        _roadChunks.Clear();
+        _roadChunksRoot = null;
+        _chunkCullCursor = 0;
+        _authoringRoadHidden = false;
+        _segmentAlong.Clear();
+        _committedAlong = 0f;
+        _segmentCullCursor = 0;
+
+        if (_meshRenderer != null)
+            _meshRenderer.enabled = true;
+        if (_meshCollider != null)
+            _meshCollider.enabled = true;
+    }
+
+    private void BuildRoadChunks(
+        Vector3[] verts, Vector2[] uvs, Vector2[] uv2s, Vector4[] tangents,
+        float[] cumulative, int count)
+    {
+        _roadChunks.Clear();
+        _chunkCullCursor = 0;
+        _authoringRoadHidden = false;
+
+        if (_roadChunksRoot != null)
+            DestroyImmediateSafe(_roadChunksRoot.gameObject);
+        _roadChunksRoot = null;
+
+        if (count < 2 || verts == null || cumulative == null)
+            return;
+
+        var root = new GameObject("RoadChunks");
+        root.transform.SetParent(transform, false);
+        _roadChunksRoot = root.transform;
+
+        int roadLayer = LayerMask.NameToLayer("Road");
+        if (roadLayer < 0 && gameObject != null)
+            roadLayer = gameObject.layer;
+
+        float chunkMeters = Mathf.Max(15f, roadMeshChunkMeters);
+        int i0 = 0;
+        int chunkIndex = 0;
+        while (i0 < count - 1)
+        {
+            float startAlong = cumulative[i0];
+            int i1 = i0 + 1;
+            while (i1 < count - 1 && cumulative[i1] - startAlong < chunkMeters)
+                i1++;
+
+            CreateRoadChunk(chunkIndex, i0, i1, verts, uvs, uv2s, tangents, cumulative, roadLayer);
+            chunkIndex++;
+            if (i1 >= count - 1)
+                break;
+            i0 = i1;
+        }
+
+        if (_roadChunks.Count == 0)
+            return;
+
+        HideAuthoringRoadCollisionAndDraw();
+    }
+
+    private void CreateRoadChunk(
+        int chunkIndex, int i0, int i1,
+        Vector3[] verts, Vector2[] uvs, Vector2[] uv2s, Vector4[] tangents,
+        float[] cumulative, int roadLayer)
+    {
+        int pts = i1 - i0 + 1;
+        if (pts < 2)
+            return;
+
+        Vector3[] cVerts = new Vector3[pts * 2];
+        Vector2[] cUvs = new Vector2[pts * 2];
+        Vector2[] cUv2s = new Vector2[pts * 2];
+        Vector4[] cTangents = new Vector4[pts * 2];
+        int[] cTris = new int[(pts - 1) * 6];
+
+        for (int i = 0; i < pts; i++)
+        {
+            int src = (i0 + i) * 2;
+            int dst = i * 2;
+            cVerts[dst] = verts[src];
+            cVerts[dst + 1] = verts[src + 1];
+            cUvs[dst] = uvs[src];
+            cUvs[dst + 1] = uvs[src + 1];
+            cUv2s[dst] = uv2s[src];
+            cUv2s[dst + 1] = uv2s[src + 1];
+            cTangents[dst] = tangents[src];
+            cTangents[dst + 1] = tangents[src + 1];
+        }
+
+        int ti = 0;
+        for (int i = 0; i < pts - 1; i++)
+        {
+            int a = i * 2;
+            int b = i * 2 + 1;
+            int c = (i + 1) * 2;
+            int d = (i + 1) * 2 + 1;
+            cTris[ti++] = a;
+            cTris[ti++] = c;
+            cTris[ti++] = b;
+            cTris[ti++] = c;
+            cTris[ti++] = d;
+            cTris[ti++] = b;
+        }
+
+        Mesh mesh = new Mesh
+        {
+            name = "RoadChunk_" + chunkIndex,
+            vertices = cVerts,
+            uv = cUvs,
+            uv2 = cUv2s,
+            tangents = cTangents,
+            triangles = cTris
+        };
+        if (cVerts.Length > 65000)
+            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        OwnRuntimeMesh(mesh);
+
+        var go = new GameObject("RoadChunk_" + chunkIndex);
+        go.transform.SetParent(_roadChunksRoot, false);
+        if (roadLayer >= 0)
+            go.layer = roadLayer;
+
+        var mf = go.AddComponent<MeshFilter>();
+        mf.sharedMesh = mesh;
+
+        var mr = go.AddComponent<MeshRenderer>();
+        mr.sharedMaterial = roadMaterial != null && _meshRenderer != null
+            ? _meshRenderer.sharedMaterial
+            : roadMaterial;
+        mr.shadowCastingMode = _meshRenderer != null
+            ? _meshRenderer.shadowCastingMode
+            : UnityEngine.Rendering.ShadowCastingMode.On;
+        mr.receiveShadows = _meshRenderer == null || _meshRenderer.receiveShadows;
+
+        var mc = go.AddComponent<MeshCollider>();
+        mc.convex = false;
+        mc.sharedMesh = mesh;
+
+        _roadChunks.Add(new RoadMeshChunk
+        {
+            go = go,
+            endAlong = cumulative[i1]
+        });
+    }
+
+    private void HideAuthoringRoadCollisionAndDraw()
+    {
+        if (_authoringRoadHidden)
+            return;
+
+        if (_meshRenderer != null)
+            _meshRenderer.enabled = false;
+        if (_meshCollider != null)
+            _meshCollider.enabled = false;
+        _authoringRoadHidden = true;
+    }
+
+    private void CullRoadChunksBehind(float deathAlong)
+    {
+        if (_roadChunks.Count == 0)
+            return;
+
+        HideAuthoringRoadCollisionAndDraw();
+
+        while (_chunkCullCursor < _roadChunks.Count)
+        {
+            RoadMeshChunk chunk = _roadChunks[_chunkCullCursor];
+            if (chunk.endAlong >= deathAlong)
+                break;
+
+            if (chunk.go != null)
+                DestroyImmediateSafe(chunk.go);
+
+            _roadChunks[_chunkCullCursor] = default;
+            _chunkCullCursor++;
+        }
+    }
+
+    private void CullSegmentsBehind(float deathAlong)
+    {
+        float fallbackStep = Mathf.Max(0.25f, segmentLength);
+        while (_segmentCullCursor < _spawnedSegments.Count)
+        {
+            float along = _segmentCullCursor < _segmentAlong.Count
+                ? _segmentAlong[_segmentCullCursor]
+                : (_segmentCullCursor + 0.5f) * fallbackStep;
+            if (along >= deathAlong)
+                break;
+
+            Transform seg = _spawnedSegments[_segmentCullCursor];
+            if (seg != null)
+                DestroyImmediateSafe(seg.gameObject);
+
+            _spawnedSegments[_segmentCullCursor] = null;
+            _segmentCullCursor++;
+        }
     }
 
     private List<Vector3> SelectMeshSourcePath()

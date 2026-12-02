@@ -16,8 +16,8 @@ MonoBehaviour:
   displayName: Drift Boost Duration
   description: Increases duration of drift boost by .075
   maxLevel: 5
-  baseCost: 10
-  costPerLevel: 5
+  baseCost: 15
+  costPerLevel: 15
   mode: 0
   baseValue: 0
   perLevelAdd: 0.075

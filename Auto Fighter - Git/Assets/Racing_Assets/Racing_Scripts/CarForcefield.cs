@@ -10,7 +10,7 @@ public sealed class CarForcefield : MonoBehaviour
     [SerializeField] private Collider ownerCollider;          // Car's own collider to ignore against
     [SerializeField] private Rigidbody carRigidbody;          // Car's rigidbody for relative speed/severity
     private CarController _car;                               // full car reference
-
+        
     [Header("Layer / Trigger Filtering")]
     [SerializeField] private string proxyLayerName = "Forcefield"; // make sure you create this layer and remove it from crashLayers
     [SerializeField] private bool useProxyLayer = true;
@@ -376,6 +376,7 @@ public sealed class CarForcefield : MonoBehaviour
 
         if (postFX != null)
             postFX.PlayBurst(fxFadeIn, fxHold, fxFadeOut);
+        ForcefieldPostFXController.PulseSpeedDepthOfField(fxFadeIn + fxHold + fxFadeOut);
 
         ShowForcefieldInvinciblePopup();
     }
@@ -400,7 +401,9 @@ public sealed class CarForcefield : MonoBehaviour
 
             _recentlyLaunched.Add(other);
 
-            Transform creatureRoot = creature.transform.root;
+            RefreshCarColliders();
+            // Colliders live on the creature. transform.root is often the whole spawner.
+            Transform creatureRoot = creature.transform;
             Rigidbody creatureRb = creature.GetComponent<Rigidbody>();
             if (creatureRb == null)
             {
@@ -537,6 +540,15 @@ public sealed class CarForcefield : MonoBehaviour
 
         if (_recentlyLaunched.Contains(other)) return;
 
+        // Trees stay planted and play the fall. A physics shove fights that and leaves the
+        // trunk solid, so the car stops on it after the forcefield is already spent.
+        var treeObstacle = TreeHitReactions.GetTree(other);
+        if (treeObstacle != null)
+        {
+            LaunchTreeThroughForcefield(other, treeObstacle);
+            return;
+        }
+
         if (gatherAllCarColliders && _car != null)
             _carColliders = _car.GetComponentsInChildren<Collider>(true);
         else if (ownerCollider != null && (_carColliders == null || _carColliders.Length == 0))
@@ -583,25 +595,98 @@ public sealed class CarForcefield : MonoBehaviour
     {
         float tEnd = Time.time + delay;
         while (Time.time < tEnd) yield return null;
+        RestoreCollisionPairs(obstacleCols, carCols);
+    }
 
+    /// <summary>
+    /// Tree falls are slow (the trunk is still across the road well after the short launch grace).
+    /// Keep the car ignoring the tree until the fall has cleared, otherwise collisions turn back on
+    /// while the forcefield is already spent and the car just stops on the trunk.
+    /// </summary>
+    private IEnumerator ReenableCollisionsAfterTreeFall(Collider[] obstacleCols, Collider[] carCols, TreeFallController fall)
+    {
+        float timeout = Time.time + 3.6f;
+        float minEnd = Time.time + Mathf.Max(postLaunchGraceSeconds, 0.35f);
+        while (Time.time < minEnd)
+            yield return null;
+
+        while (fall != null && fall.IsFalling && Time.time < timeout)
+            yield return null;
+
+        float clear = Time.time + 0.2f;
+        while (Time.time < clear)
+            yield return null;
+
+        RestoreCollisionPairs(obstacleCols, carCols);
+    }
+
+    private void RestoreCollisionPairs(Collider[] obstacleCols, Collider[] carCols)
+    {
+        if (obstacleCols == null) return;
         foreach (var c in obstacleCols)
         {
             if (!c) continue;
-            foreach (var carCol in carCols)
+            if (carCols != null)
             {
-                if (carCol) Physics.IgnoreCollision(carCol, c, false);
+                foreach (var carCol in carCols)
+                {
+                    if (carCol) Physics.IgnoreCollision(carCol, c, false);
+                }
             }
             _recentlyLaunched.Remove(c);
         }
     }
 
+    /// <summary>True while this collider is in the post-launch pass-through window.</summary>
+    public bool WasJustLaunched(Collider obstacleCollider)
+    {
+        return obstacleCollider != null && _recentlyLaunched.Contains(obstacleCollider);
+    }
+
+    private void LaunchTreeThroughForcefield(Collider other, RacingObstacle tree)
+    {
+        if (other == null || tree == null) return;
+        if (_recentlyLaunched.Contains(other)) return;
+
+        RefreshCarColliders();
+        TerrainEmbeddedAnchor.Release(tree);
+
+        Vector3 travel = carRigidbody != null ? carRigidbody.velocity : transform.forward * 8f;
+        Vector3 toTree = tree.transform.position - transform.position;
+        toTree.y = 0f;
+        travel.y = 0f;
+        // A same-frame collision may already have reversed velocity. Fall along the approach, not the bounce.
+        if (travel.sqrMagnitude < 1f || (toTree.sqrMagnitude > 0.01f && Vector3.Dot(travel, toTree) < 0f))
+            travel = toTree.sqrMagnitude > 0.01f ? toTree : transform.forward;
+        float impact = Mathf.Max(travel.magnitude, tree.treeToppleMinVelocity + 0.05f);
+        tree.TryBeginTreeFall(travel, impact, ownerCollider);
+
+        var fall = tree.GetComponent<TreeFallController>();
+        Transform treeRoot = tree.transform;
+        Collider[] obstacleCols = treeRoot.GetComponentsInChildren<Collider>(true);
+        Collider[] carCols = _carColliders ?? (ownerCollider ? new[] { ownerCollider } : new Collider[0]);
+        IgnoreObstacleAgainstCar(obstacleCols, carCols);
+
+        const float treePassageSeconds = 3.6f;
+        EnsureLaunchImmunity(treeRoot, treePassageSeconds);
+        StartCoroutine(ReenableCollisionsAfterTreeFall(obstacleCols, carCols, fall));
+
+        Vector3 fxPos = other.bounds.ClosestPoint(ownerCollider ? ownerCollider.bounds.center : transform.position);
+        Vector3 fxForward = (ownerCollider ? ownerCollider.bounds.center : transform.position) - fxPos;
+        if (fxForward.sqrMagnitude < 1e-6f) fxForward = transform.forward;
+        PlayLaunchPresentation(fxPos, Quaternion.LookRotation(fxForward.normalized, Vector3.up), treeRoot);
+        ConsumeForcefieldAfterLaunch();
+    }
+
     private Rigidbody PrepareObstacleForLaunch(Collider hitCol)
     {
-        if (SpawnUtils.IsEmbeddedLocked(hitCol)) return null;
-
         Transform root = hitCol.attachedRigidbody ? hitCol.attachedRigidbody.transform : hitCol.transform.root;
         if (!root) root = hitCol.transform;
-        if (SpawnUtils.IsEmbeddedLocked(root)) return null;
+
+        // Forcefield is allowed to unstick a terrain-pinned prop. Leaving the anchor on
+        // snaps the body back every physics step, so the car only bounces off it.
+        if (SpawnUtils.IsEmbeddedLocked(hitCol) || SpawnUtils.IsEmbeddedLocked(root))
+            TerrainEmbeddedAnchor.Release(root);
 
         var cross = root.GetComponentInChildren<CrossTrackObstacle>(true);
         if (cross != null)
@@ -619,6 +704,10 @@ public sealed class CarForcefield : MonoBehaviour
             shuttle.ConvertToPhysicsOnHit(); // disable scripted shuttling, allow physics launch
         }
 
+        // Non-convex mesh colliders cannot leave kinematic mode, so AddForce never moves
+        // them and the car bounces off a solid prop. Convex hulls can be simulated.
+        MakeCollidersDynamicCompatible(root);
+
         // Ensure the launched obstacle has a Rigidbody
         Rigidbody rb = root.GetComponent<Rigidbody>();
         if (!rb && addRigidbodyIfMissing)
@@ -628,11 +717,17 @@ public sealed class CarForcefield : MonoBehaviour
         }
         if (!rb) return null;
 
+        rb.constraints = RigidbodyConstraints.None;
         if (rb.isKinematic) rb.isKinematic = false;
         rb.useGravity = true;
-        rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-        rb.interpolation = RigidbodyInterpolation.Interpolate;
-        rb.WakeUp();
+        // A non-convex mesh that refused the convex conversion stays kinematic.
+        // Continuous Dynamic is invalid on kinematic bodies.
+        if (!rb.isKinematic)
+        {
+            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            rb.interpolation = RigidbodyInterpolation.Interpolate;
+            rb.WakeUp();
+        }
         Physics.SyncTransforms();
 
         EnsureLaunchImmunity(rb.transform);
@@ -642,10 +737,63 @@ public sealed class CarForcefield : MonoBehaviour
 
     private void EnsureLaunchImmunity(Transform target)
     {
+        EnsureLaunchImmunity(target, postLaunchGraceSeconds + 0.1f);
+    }
+
+    private void EnsureLaunchImmunity(Transform target, float durationSeconds)
+    {
         if (target == null) return;
         var immunity = target.GetComponent<LaunchImmunityMarker>();
         if (!immunity) immunity = target.gameObject.AddComponent<LaunchImmunityMarker>();
-        immunity.Activate(Mathf.Max(0f, postLaunchGraceSeconds + 0.1f));
+        immunity.Activate(Mathf.Max(0f, durationSeconds));
+    }
+
+    private void RefreshCarColliders()
+    {
+        if (gatherAllCarColliders && _car != null)
+            _carColliders = _car.GetComponentsInChildren<Collider>(true);
+        else if (ownerCollider != null && (_carColliders == null || _carColliders.Length == 0))
+            _carColliders = new[] { ownerCollider };
+    }
+
+    private void IgnoreObstacleAgainstCar(Collider[] obstacleCols, Collider[] carCols)
+    {
+        if (obstacleCols == null) return;
+        foreach (var c in obstacleCols)
+        {
+            if (!c) continue;
+            _recentlyLaunched.Add(c);
+            if (carCols == null) continue;
+            foreach (var carCol in carCols)
+            {
+                if (carCol) Physics.IgnoreCollision(carCol, c, true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Dynamic rigidbodies cannot use a non-convex mesh collider. Flip those to convex
+    /// so a forcefield hit can actually throw the prop instead of leaving it frozen.
+    /// </summary>
+    private static void MakeCollidersDynamicCompatible(Transform root)
+    {
+        if (root == null) return;
+        var meshes = root.GetComponentsInChildren<MeshCollider>(true);
+        for (int i = 0; i < meshes.Length; i++)
+        {
+            MeshCollider mesh = meshes[i];
+            if (mesh == null || mesh.convex || mesh.sharedMesh == null)
+                continue;
+            try
+            {
+                mesh.convex = true;
+            }
+            catch (System.Exception)
+            {
+                // Unreadable or non-cookable meshes stay non-convex. The launch path
+                // then shoves the kinematic body instead of leaving the car to bounce.
+            }
+        }
     }
 
     private void ArmForcefieldLaunchTag(GameObject host)
@@ -726,15 +874,27 @@ public sealed class CarForcefield : MonoBehaviour
         Vector3 desiredDeltaV = awayDir * awayDV + Vector3.up * upDV;
         Vector3 impulse = desiredDeltaV * mass;
 
-        launchRb.AddForce(impulse, ForceMode.Impulse);
+        if (launchRb.isKinematic)
+        {
+            // Physics rejected the body (non-convex mesh). Shove it out of the racing line
+            // so the pass-through window is a real displacement, not a bounce.
+            Vector3 shove = awayDir * Mathf.Max(2.4f, awayDV * 0.18f) + Vector3.up * 0.7f;
+            launchRb.position += shove;
+            launchRb.transform.position = launchRb.position;
+            Physics.SyncTransforms();
+        }
+        else
+        {
+            launchRb.AddForce(impulse, ForceMode.Impulse);
 
-        float torqueMag = Mathf.Lerp(torqueAtSeverity.x, torqueAtSeverity.y, sev2);
-        float side = Mathf.Sign(Vector3.Dot(awayDir, transform.right));
-        if (Mathf.Abs(side) < 0.001f) side = 1f;
-        Vector3 yawTorque = Vector3.up * (torqueMag * side);
-        Vector3 rollTorque = transform.forward * (torqueMag * side * 0.6f);
-        Vector3 pitchTorque = transform.right * (torqueMag * 0.35f * Mathf.Sign(Vector3.Dot(awayDir, transform.forward)));
-        launchRb.AddTorque(yawTorque + rollTorque + pitchTorque, ForceMode.VelocityChange);
+            float torqueMag = Mathf.Lerp(torqueAtSeverity.x, torqueAtSeverity.y, sev2);
+            float side = Mathf.Sign(Vector3.Dot(awayDir, transform.right));
+            if (Mathf.Abs(side) < 0.001f) side = 1f;
+            Vector3 yawTorque = Vector3.up * (torqueMag * side);
+            Vector3 rollTorque = transform.forward * (torqueMag * side * 0.6f);
+            Vector3 pitchTorque = transform.right * (torqueMag * 0.35f * Mathf.Sign(Vector3.Dot(awayDir, transform.forward)));
+            launchRb.AddTorque(yawTorque + rollTorque + pitchTorque, ForceMode.VelocityChange);
+        }
 
         PlayLaunchPresentation(vfxPos2, vfxRot2, launchRb.transform);
         ConsumeForcefieldAfterLaunch();

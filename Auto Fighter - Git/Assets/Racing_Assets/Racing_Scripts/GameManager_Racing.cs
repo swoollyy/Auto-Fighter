@@ -48,6 +48,8 @@ public class GameManager_Racing : MonoBehaviour
     [SerializeField] private UIManager_Racing uiManager;
     [SerializeField] private RunStartIntroUI runStartIntro;
     [SerializeField] private TrackDistanceMeter distanceSystem;
+    [SerializeField] private RacingVoidWall voidWall;
+    [SerializeField] private GameObject voidParticlePrefab;
     [SerializeField] private TrackCoinSpawner trackCoinSpawner;
     [SerializeField] private TrackObstacleSpawner trackObstacleSpawner;
     [SerializeField] private CrossObstacleDirector crossObstacleDirector;
@@ -94,12 +96,21 @@ public class GameManager_Racing : MonoBehaviour
     [SerializeField, Range(0f, 180f)] private float crashShakeRandomness = 90f;
 
     [Header("Crash SlowMo Settings")]
-    [SerializeField, Range(0.05f, 1f)] private float crashSlowMoScale = 0.35f;
-    [SerializeField] private float crashSlowMoHold = 0.25f;
-    [SerializeField] private float crashSlowMoEaseOut = 0.25f;
+    [Tooltip("Time scale for a light obstacle hit. 1 is full speed.")]
+    [SerializeField, Range(0.05f, 1f)] private float crashSlowMoScaleLight = 0.78f;
+    [Tooltip("Time scale for a full-speed crash. Lower is slower.")]
+    [SerializeField, Range(0.05f, 1f)] private float crashSlowMoScale = 0.32f;
+    [Tooltip("Real seconds a light hit stays slowed.")]
+    [SerializeField, Min(0f)] private float crashSlowMoHoldLight = 0.06f;
+    [Tooltip("Real seconds a full-speed crash stays slowed before easing back.")]
+    [SerializeField, Min(0f)] private float crashSlowMoHold = 0.26f;
+    [Tooltip("Real seconds to ease a light hit back to full speed.")]
+    [SerializeField, Min(0f)] private float crashSlowMoEaseOutLight = 0.07f;
+    [Tooltip("Real seconds to ease a full-speed crash back to full speed.")]
+    [SerializeField, Min(0f)] private float crashSlowMoEaseOut = 0.16f;
 
-    // Optional curve to scale effect based on severity (x=0–1 severity, y=0–1 strength)
-    [SerializeField] private AnimationCurve crashSlowMoCurve = AnimationCurve.Linear(0, 0.4f, 1, 1f);
+    // Optional curve. x = 0–1 severity, y = 0–1 strength. Values outside 0–1 are ignored.
+    [SerializeField] private AnimationCurve crashSlowMoCurve = AnimationCurve.Linear(0f, 0f, 1f, 1f);
 
     private const KeyCode PAD_X = KeyCode.JoystickButton1; // PS5 Cross (X)
     private const KeyCode PAD_TRIANGLE = KeyCode.JoystickButton3; // PS Triangle / Xbox Y
@@ -160,7 +171,7 @@ public class GameManager_Racing : MonoBehaviour
     [SerializeField, Min(0f)] private float closeCallSlowMoHold = 0.20f;
     [SerializeField, Min(0f)] private float closeCallSlowMoEaseOut = 0.20f;
     [SerializeField, Range(0f, 10f)] private float closeCallChromatic = 0.5f;
-    [SerializeField, Range(-100f, 100f)] private float closeCallLens = -12f;
+    [SerializeField, Range(-1f, 1f)] private float closeCallLens = -0.2f;
     [SerializeField, Range(0f, 10f)] private float closeCallZoomDeltaFOV = 2f; // how many degrees to zoom in
     [SerializeField, Range(0.05f, 1f)] private float closeCallZoomDuration = 0.25f;
 
@@ -173,21 +184,25 @@ public class GameManager_Racing : MonoBehaviour
     [SerializeField, Range(0f, 1f)]
     private float closeCallVolume = 0.9f;
 
-    [Header("Audio Clips")]
-    [SerializeField] private AudioClip runCompleteCoinClip;
-    [SerializeField] private float runCompleteCoinVolume = 1f;
-    [SerializeField] private AudioClip depositCoinsClip;
-    [SerializeField] private float depositCoinsVolume = 1f;
 
     [Header("Run End Timing")]
     [SerializeField, Tooltip("Delay after the run-end mash finishes before the final explosion and results screen.")]
     private float runEndSettleDelay = .9f;
 
-    [SerializeField, Min(0f)]
-    private float freezeAfterRunCompleteDelayRealtime = 0.75f;
-
     [SerializeField] private float deathStopShakeMult = 1.35f;
     [SerializeField] private float deathStopSlowMoSeverity = 1f;
+
+    [Header("Death Explosion Launch")]
+    [Tooltip("Upward kick (m/s) when the final death explosion fires. VelocityChange — not mass-dependent.")]
+    [SerializeField, Min(0f)] private float deathExplosionUpSpeed = 6.5f;
+    [Tooltip("Horizontal kick (m/s). Mostly backward from the car, with optional jitter.")]
+    [SerializeField, Min(0f)] private float deathExplosionPlanarSpeed = 5f;
+    [Tooltip("Pitch/roll tumble (rad/s) added by the explosion.")]
+    [SerializeField, Min(0f)] private float deathExplosionTumbleSpeed = 2.4f;
+    [Tooltip("Yaw spin (rad/s) so the wreck twists instead of hopping straight.")]
+    [SerializeField, Min(0f)] private float deathExplosionYawSpin = 1.6f;
+    [Tooltip("0 = kick straight backward. 1 = fully random planar direction.")]
+    [SerializeField, Range(0f, 1f)] private float deathExplosionDirectionJitter = 0.35f;
 
     [SerializeField] private float lethalCrashSlowMoHoldMultiplier = 2.25f; // longer hold if crash causes death
 
@@ -235,9 +250,17 @@ public class GameManager_Racing : MonoBehaviour
     [Header("Post-Loading Iris")]
     [SerializeField, Min(0.05f), Tooltip("Goo iris open duration after loading (unscaled). Slower than the default close so DAY/static can read through the reveal.")]
     private float postLoadingIrisOpenSeconds = 1.15f;
+    [Header("In-Game Audio Fade-In")]
+    [Tooltip("Unity gameplay audio (car, world SFX) stays silent through goo + RUN card, then fades in. FMOD (goo/UI) is unaffected.")]
+    [SerializeField, Min(0.05f)] private float inGameAudioFadeInSeconds = 6f;
+    private Coroutine _inGameAudioFadeCr;
+    private float _inGameAudioFullVolume = 1f;
     private bool _finishPortalSequenceActive = false;
     /// <summary>Set when this run ends via the finish portal (win), not fuel/HP death.</summary>
     private bool _endedViaFinishPortal;
+    /// <summary>Player was swallowed by the void (run-end surge or caught by the wall).</summary>
+    private bool _voidDeathThisRun;
+    private bool _voidConsumeEnding;
     /// <summary>Trial-complete results: no quick replay — skill tree only.</summary>
     private bool _blockQuickReplayThisRunEnd;
     private GameProgressState _progressState = GameProgressState.InitIntro;
@@ -272,10 +295,11 @@ public class GameManager_Racing : MonoBehaviour
     public float DistanceAlongTrack => runDistanceMeters;
     public bool IsGameplayLive => !_loadingGameplayGateActive && runStarted && !runEnded;
 
-
     public bool RunEnded => runEnded;
     public GameProgressState ProgressState => _progressState;
     public CarController ActiveCar => carController;
+    /// <summary>True while the void wall is rushing to swallow the car instead of the old explosion ending.</summary>
+    public bool IsVoidConsumeEnding => _voidConsumeEnding && !_currencyAwarded;
     public float CoinFriendBaseRange => Mathf.Max(0.1f, coinFriendBaseRange);
     public float CoinFriendBaseCooldown => Mathf.Max(0.05f, coinFriendBaseCooldown);
     public int CoinFriendBaseValueBonus => Mathf.Max(0, coinFriendBaseValueBonus);
@@ -284,8 +308,8 @@ public class GameManager_Racing : MonoBehaviour
 
     void Awake()
     {
-        QualitySettings.vSyncCount = 0;          // since you said you don’t want to disable vsync, leave this alone if you do want vsync
-        Application.targetFrameRate = 120;       // or 60/144 based on preference
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
 
         if (Instance != null && Instance != this)
         {
@@ -478,11 +502,13 @@ public class GameManager_Racing : MonoBehaviour
 
         EndFinishPortalPresentation();
         FindObjectOfType<ForcefieldPostFXController>(true)?.ResetAllEffectsImmediate();
+        RestoreInGameUnityAudioImmediate();
     }
 
     private void OnDisable()
     {
         ExitLoadingGameplayGate();
+        RestoreInGameUnityAudioImmediate();
 
         // Release ALL slow-mo this manager may own (crash and close-call use separate owner tokens).
         if (_crashSlowMoRoutine != null)
@@ -548,8 +574,7 @@ public class GameManager_Racing : MonoBehaviour
             !_loadingGameplayGateActive;
         if (canCheckRunEndInput)
         {
-            bool notInFlipMash = carController == null || !carController.IsFlipMashActive;
-            if (notInFlipMash && RestartAllowedNow())
+            if (RestartAllowedNow())
             {
                 if (!_blockQuickReplayThisRunEnd && WasQuickReplayPressed())
                 {
@@ -577,36 +602,13 @@ public class GameManager_Racing : MonoBehaviour
         if (carController == null)
             return;
 
-        Debug.Log($"FPS ~ {1f / Mathf.Max(0.0001f, Time.unscaledDeltaTime):F0}");
-
-        // Finalize run only when out of fuel/HP AND planar linear speed is tiny (rotation alone does not block results).
-        // Finish-portal sequence owns run-end when the player reaches the track end.
+        // Out of fuel/HP: void wall surges and consumes the car. Finish portal still owns a win.
         if (!_currencyAwarded
             && !_finishPortalSequenceActive
+            && !_voidConsumeEnding
             && (carController.IsOutOfFuel || carController.IsOutOfHP))
         {
-            bool stopped = carController.IsStoppedForRunEnd;
-
-            if (stopped)
-            {
-                if (!_finalizePending)
-                {
-                    _finalizePending = true;
-
-                    if (_finalizeRunCR != null) StopCoroutine(_finalizeRunCR);
-                    _finalizeRunCR = StartCoroutine(CoFinalizeRunAfterDelay());
-                }
-            }
-            else
-            {
-                // If the car moves again (tiny bounce, slope, etc.), cancel the pending finalize.
-                _finalizePending = false;
-                if (_finalizeRunCR != null)
-                {
-                    StopCoroutine(_finalizeRunCR);
-                    _finalizeRunCR = null;
-                }
-            }
+            StartVoidConsumeEnding();
         }
     }
 
@@ -693,19 +695,7 @@ public class GameManager_Racing : MonoBehaviour
         }
 
         iris.EnsureReadyToCloseOverScreen();
-        Coroutine closeCr = iris.StartCoroutine(iris.CoCloseAndHold());
-
-        float sealWaitUntil = Time.unscaledTime + 3f;
-        while (!iris.IsSealed && Time.unscaledTime < sealWaitUntil)
-        {
-            if (skillTreeRoot != null && !skillTreeRoot.activeSelf)
-                skillTreeRoot.SetActive(true);
-            yield return null;
-        }
-        if (closeCr != null && !iris.IsSealed)
-            yield return closeCr;
-        if (!iris.IsSealed)
-            iris.SnapSealed();
+        yield return iris.CoCloseFully();
 
         // Fully sealed — show loading, then start heavy track gen (not during goo close).
         RevealLoadingUi();
@@ -738,12 +728,7 @@ public class GameManager_Racing : MonoBehaviour
         // Iris already ~50% from controls. Do NOT SetSection(SkillTree) — that flashes the garage.
         // CONTROLS stays opaque behind the goo; closing the hole swallows the text.
         iris.RestoreDefaultSortOrder();
-        Coroutine closeCr = iris.StartCoroutine(iris.CoCloseAndHold(restoreDefaultSort: false));
-
-        if (closeCr != null)
-            yield return closeCr;
-        if (!iris.IsSealed)
-            iris.SnapSealed();
+        yield return iris.CoCloseFully(restoreDefaultSort: false);
 
         // Safe to drop CONTROLS now — screen is fully sealed black.
         FirstRunControlsOverlay.DestroyIfPresent();
@@ -768,6 +753,8 @@ public class GameManager_Racing : MonoBehaviour
         _finishPortalSequenceActive = false;
         _endedViaFinishPortal = false;
         _blockQuickReplayThisRunEnd = false;
+        _voidDeathThisRun = false;
+        _voidConsumeEnding = false;
         _acceptRunEndContinueInput = false;
         _currencyAwarded = false;
         _deathStopBurstPlayed = false;
@@ -796,11 +783,14 @@ public class GameManager_Racing : MonoBehaviour
         EndFinishPortalPresentation();
         FindObjectOfType<ForcefieldPostFXController>(true)?.ResetAllEffectsImmediate();
         (runStartIntro != null ? runStartIntro : FindObjectOfType<RunStartIntroUI>(true))?.PrepareForNewRun();
+        if (voidWall == null)
+            voidWall = FindObjectOfType<RacingVoidWall>(true);
+        voidWall?.ResetForNewRun();
 
         if (revealLoadingUi || !_deferLoadingUiReveal)
         {
             uiManager?.ShowLoading("Generating track...", 0.05f);
-            uiManager?.UpdateRunCoins(0);
+            uiManager?.UpdateRunCoins(0, false);
             uiManager?.ShowRunCoins();
             uiManager?.UpdateRunSprockets(0);
         }
@@ -840,7 +830,7 @@ public class GameManager_Racing : MonoBehaviour
             skillTreeRoot.SetActive(false);
         uiManager?.HideRunComplete();
         uiManager?.ShowLoading("Generating track...", 0.05f);
-        uiManager?.UpdateRunCoins(0);
+        uiManager?.UpdateRunCoins(0, false);
         uiManager?.ShowRunCoins();
         uiManager?.UpdateRunSprockets(0);
     }
@@ -875,7 +865,7 @@ public class GameManager_Racing : MonoBehaviour
         Debug.Log("[GameManager_Racing] Restarting run (iris close → reload)...");
         var iris = GooIrisScreenTransition.EnsureExists();
         // Run on the DDOL iris so close state can't be abandoned mid-busy when this GM dies.
-        yield return iris.StartCoroutine(iris.CoCloseAndHold());
+        yield return iris.StartCoroutine(iris.CoCloseFully());
         GooIrisScreenTransition.PendingOpenAfterSceneLoad = true;
         iris.CoverDialogueForReveal();
 
@@ -938,12 +928,7 @@ public class GameManager_Racing : MonoBehaviour
         uiManager?.SetGameCanvasVisible(true);
         uiManager?.LockSection(UIManager_Racing.UISection.RunEnd);
         iris.EnsureReadyToCloseOverScreen();
-        Coroutine closeCr = iris.StartCoroutine(iris.CoCloseAndHold());
-
-        if (closeCr != null)
-            yield return closeCr;
-        if (!iris.IsSealed)
-            iris.SnapSealed();
+        yield return iris.CoCloseFully();
 
         uiManager?.HideRunComplete();
         RevealLoadingUi();
@@ -991,6 +976,10 @@ public class GameManager_Racing : MonoBehaviour
             StopCoroutine(_finalizeRunCR);
             _finalizeRunCR = null;
         }
+
+        if (voidWall == null)
+            voidWall = FindObjectOfType<RacingVoidWall>(true);
+        voidWall?.DismissForWin();
         return true;
     }
 
@@ -1004,6 +993,10 @@ public class GameManager_Racing : MonoBehaviour
         _maxRunNormalizedProgress = Mathf.Max(_maxRunNormalizedProgress, 1f);
         _finishPortalSequenceActive = false;
         _endedViaFinishPortal = true;
+
+        if (voidWall == null)
+            voidWall = FindObjectOfType<RacingVoidWall>(true);
+        voidWall?.DismissForWin();
 
         // Results UI owns the canvas again (stats panel).
         if (uiManager != null)
@@ -1044,10 +1037,7 @@ public class GameManager_Racing : MonoBehaviour
         if (_currencyAwarded) return;
         _finishPortalSequenceActive = false;
 
-        // Forcefield quest progression: count this run only if the player did NOT die from HP.
-        // Fuel death / normal completion still counts.
-        bool diedFromHp = carController != null && carController.IsOutOfHP;
-        RacingQuestUnlockManager.Instance?.RecordForcefieldEligibleRunCompletion(diedFromHp);
+        // Obstacle crashes are counted as they happen. Finishing the run does not add one.
 
         int distanceInt = Mathf.RoundToInt(runDistanceMeters);
 
@@ -1090,6 +1080,11 @@ public class GameManager_Racing : MonoBehaviour
         string resultsHint = beatTrial1ViaPortal
             ? "LMB / X: Skill Tree"
             : null;
+        if (_voidDeathThisRun)
+        {
+            resultsTitle = "Consumed by the Void";
+            resultsHint = "LMB / X: Skill Tree    RMB / V / Triangle: Play Again";
+        }
 
         // 3) Show breakdown + wallet total (matches skill tree) and run-only sprockets
         uiManager?.ShowRunComplete(
@@ -1114,9 +1109,6 @@ public class GameManager_Racing : MonoBehaviour
 
         NarrativeDirector.NotifyRunCompleted();
 
-        // Pause so player can read
-        StartCoroutine(CoFreezeAfterRunComplete());
-
         Debug.Log(
             $"[GameManager_Racing] Run complete. Distance={distanceInt} m, " +
             $"DistanceCoins={_distanceCoinsThisRun}, " +
@@ -1132,7 +1124,9 @@ public class GameManager_Racing : MonoBehaviour
         // or (on the last allowed day without reaching the target) fail and revert to the trial baseline.
         // Done last so any baseline restore (which reverts coins/sprockets/skills) happens after rewards
         // are tallied for this run.
-        DayTrialManager.Instance?.NotifyRunCompleted(_maxRunNormalizedProgress);
+        DayTrialManager.Instance?.NotifyRunCompleted(
+            _maxRunNormalizedProgress,
+            0);
 
         if (beatTrial1ViaPortal)
             NarrativeDirector.MarkTrial1Complete();
@@ -1231,6 +1225,30 @@ public class GameManager_Racing : MonoBehaviour
         uiManager?.UpdateRunCoins(_pickupCoinsThisRun + _obstacleCoinsThisRun);
 
         return before - (_pickupCoinsThisRun + _obstacleCoinsThisRun);
+    }
+
+    /// <summary>
+    /// Void wall caught the car. Starts the consume ending with no coin strip or extra-day penalty.
+    /// </summary>
+    public void KillPlayerFromVoid()
+    {
+        StartVoidConsumeEnding();
+    }
+
+    private void StartVoidConsumeEnding()
+    {
+        if (!runStarted || runEnded || _currencyAwarded || _voidConsumeEnding
+            || _finishPortalSequenceActive || _endedViaFinishPortal)
+            return;
+
+        _voidConsumeEnding = true;
+        _voidDeathThisRun = true;
+        _finalizePending = true;
+        // Keep steering until the wall actually swallows the car. Lock happens in HideCarConsumedByVoid.
+
+        if (_finalizeRunCR != null)
+            StopCoroutine(_finalizeRunCR);
+        _finalizeRunCR = StartCoroutine(CoVoidConsumeAndFinalize());
     }
 
     /// <summary>
@@ -1379,7 +1397,6 @@ public class GameManager_Racing : MonoBehaviour
                     RacingPopups.Spawn(RacingPopupType.CoinGain, coins, popupPos);
                 }
 
-                Debug.Log($"[CloseCall] Awarded {coins} coins!");
             }
         }
 
@@ -1486,7 +1503,7 @@ public class GameManager_Racing : MonoBehaviour
 
     /// <summary>
     /// Hard-stops every transient slow-mo source (crash, close-call, and the car's forcefield launch)
-    /// and clears all hub owners so they can't stack or fight a subsequent effect / the run-end freeze.
+    /// and clears all hub owners so they can't stack or fight a subsequent effect.
     /// </summary>
     private void CancelAllTransientSlowMo()
     {
@@ -1507,6 +1524,16 @@ public class GameManager_Racing : MonoBehaviour
         TimeScaleHub.End(_crashSlowMoOwner);
         TimeScaleHub.End(_closeCallSlowMoOwner);
         TimeScaleHub.ForceClearAll();
+    }
+
+    /// <summary>
+    /// Brief hit slow-mo for a drive-through obstacle. Severity 0 is a light tap, 1 is full speed.
+    /// </summary>
+    public void PlayObstacleHitSlowMo(float severity)
+    {
+        if (!enabled || !enableCrashSlowMo)
+            return;
+        StartCrashSlowMo(Mathf.Clamp01(severity));
     }
 
     private void StartCrashSlowMo(float severity, float holdMultiplier = 1f)
@@ -1534,16 +1561,31 @@ public class GameManager_Racing : MonoBehaviour
         _crashSlowMoRoutine = StartCoroutine(CrashSlowMoRoutine(severity, holdMultiplier));
     }
 
-    private IEnumerator CrashSlowMoRoutine(float severity, float holdMultiplier)
+    private float ObstacleSlowMoStrength(float severity)
     {
         float sev = Mathf.Clamp01(severity);
-        float curveVal = crashSlowMoCurve != null && crashSlowMoCurve.keys.Length > 0
-            ? Mathf.Clamp01(crashSlowMoCurve.Evaluate(sev))
-            : sev;
-        float targetScale = Mathf.Lerp(1f, crashSlowMoScale, curveVal);
+        if (crashSlowMoCurve == null || crashSlowMoCurve.keys.Length == 0)
+            return sev;
 
-        float hold = crashSlowMoHold * Mathf.Max(1f, holdMultiplier);
-        float easeOut = crashSlowMoEaseOut;
+        float atLight = crashSlowMoCurve.Evaluate(0f);
+        float atHeavy = crashSlowMoCurve.Evaluate(1f);
+        bool unitRange = atLight >= -0.01f && atLight <= 1.01f && atHeavy >= -0.01f && atHeavy <= 1.01f;
+        if (!unitRange)
+            return sev;
+
+        return Mathf.Clamp01(crashSlowMoCurve.Evaluate(sev));
+    }
+    private IEnumerator CrashSlowMoRoutine(float severity, float holdMultiplier)
+    {
+        float strength = ObstacleSlowMoStrength(severity);
+
+        float lightScale = Mathf.Clamp(crashSlowMoScaleLight, 0.05f, 1f);
+        float heavyScale = Mathf.Clamp(crashSlowMoScale, 0.05f, lightScale);
+        float targetScale = Mathf.Lerp(lightScale, heavyScale, strength);
+
+        float hold = Mathf.Lerp(Mathf.Max(0f, crashSlowMoHoldLight), Mathf.Max(0f, crashSlowMoHold), strength)
+            * Mathf.Max(1f, holdMultiplier);
+        float easeOut = Mathf.Lerp(Mathf.Max(0f, crashSlowMoEaseOutLight), Mathf.Max(0f, crashSlowMoEaseOut), strength);
 
         // Re-assert every frame during hold so no other source can weaken crash slow-mo mid-fling.
         float holdEnd = Time.realtimeSinceStartup + hold;
@@ -1569,64 +1611,57 @@ public class GameManager_Racing : MonoBehaviour
         _crashSlowMoRoutine = null;
     }
 
-    private IEnumerator CoFinalizeRunAfterDelay()
+    private IEnumerator CoVoidConsumeAndFinalize()
     {
-        // Let FixedUpdate offer run-end mash before we wait for it to finish.
-        yield return null;
-        yield return new WaitForFixedUpdate();
+        if (voidWall == null)
+            voidWall = RacingVoidWall.EnsureExists();
+        voidWall.BeginRunEndSurge();
 
-        while (carController != null && carController.IsFlipMashActive)
-        {
-            if (_currencyAwarded || carInstance == null || _carRb == null)
-            {
-                _finalizePending = false;
-                _finalizeRunCR = null;
-                yield break;
-            }
-
-            float speed = _carRb.velocity.magnitude;
-            float forwardSpeed = Vector3.Dot(_carRb.velocity, carInstance.transform.forward);
-            bool stopped = Mathf.Abs(forwardSpeed) <= 0.05f && speed <= 0.2f;
-
-            if (!stopped)
-            {
-                _finalizePending = false;
-                _finalizeRunCR = null;
-                yield break;
-            }
-
+        float timeoutAt = Time.realtimeSinceStartup + 8f;
+        while (voidWall != null && !voidWall.HasConsumedPlayer && Time.realtimeSinceStartup < timeoutAt)
             yield return null;
-        }
 
-        float endTime = Time.realtimeSinceStartup + Mathf.Max(0f, runEndSettleDelay);
-        while (Time.realtimeSinceStartup < endTime)
-        {
-            if (_currencyAwarded || carController == null || carInstance == null || _carRb == null)
-            {
-                _finalizePending = false;
-                _finalizeRunCR = null;
-                yield break;
-            }
+        HideCarConsumedByVoid();
+        FindObjectOfType<VintageTVController>(true)?.SetVoidProximity01(0f);
 
-            float speed = _carRb.velocity.magnitude;
-            float forwardSpeed = Vector3.Dot(_carRb.velocity, carInstance.transform.forward);
-            bool stopped = Mathf.Abs(forwardSpeed) <= 0.05f && speed <= 0.2f;
-
-            if (!stopped)
-            {
-                _finalizePending = false;
-                _finalizeRunCR = null;
-                yield break;
-            }
-
+        var iris = GooIrisScreenTransition.EnsureExists();
+        // Goo is driven by wall closeness to a full seal — that seal is the death.
+        // Do not play a second close animation after the kill.
+        float coverWait = Time.realtimeSinceStartup + 1.5f;
+        while (iris != null && !iris.IsFullyCovering && Time.realtimeSinceStartup < coverWait)
             yield return null;
-        }
+
+        iris.LockVoidGooDrive();
+        if (!iris.IsFullyCovering)
+            iris.SnapSealed();
+        iris.ShowSolidCoverUnderUi();
 
         _finalizePending = false;
         _finalizeRunCR = null;
-
-        PlayDeathStopBurst();
         FinalizeRun();
+        _acceptRunEndContinueInput = true;
+    }
+
+    private void HideCarConsumedByVoid()
+    {
+        carController?.SetExternalInputLock(true);
+
+        if (carInstance == null)
+            return;
+
+        Renderer[] rends = carInstance.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < rends.Length; i++)
+        {
+            if (rends[i] != null)
+                rends[i].enabled = false;
+        }
+
+        if (_carRb != null)
+        {
+            _carRb.velocity = Vector3.zero;
+            _carRb.angularVelocity = Vector3.zero;
+            _carRb.isKinematic = true;
+        }
     }
 
     private void PlayDeathStopBurst()
@@ -1635,6 +1670,12 @@ public class GameManager_Racing : MonoBehaviour
         _deathStopBurstPlayed = true;
 
         carController?.PlayDeathVFXExtra();
+        carController?.ApplyDeathExplosionLaunch(
+            deathExplosionUpSpeed,
+            deathExplosionPlanarSpeed,
+            deathExplosionTumbleSpeed,
+            deathExplosionYawSpin,
+            deathExplosionDirectionJitter);
         FindObjectOfType<VintageTVController>(true)?.TriggerDeathExplosionColorFlip();
 
         if (enableCrashScreenShake && cameraFollow != null)
@@ -1697,21 +1738,6 @@ public class GameManager_Racing : MonoBehaviour
         return null;
     }
 
-    private IEnumerator CoFreezeAfterRunComplete()
-    {
-        float end = Time.realtimeSinceStartup + Mathf.Max(0f, freezeAfterRunCompleteDelayRealtime);
-        while (Time.realtimeSinceStartup < end)
-            yield return null;
-
-        // Stop every slow-mo source (crash/close-call/forcefield) and clear all hub owners so nothing
-        // re-registers a frame later and un-freezes the game. Without this, the death-stop slow-mo
-        // coroutine (which runs on realtime) keeps calling TimeScaleHub.Begin and repeatedly overrides
-        // the freeze, producing the "stuck in heavy slow-mo, can't pass results" symptom.
-        CancelAllTransientSlowMo();
-
-        Time.timeScale = 0f;
-    }
-
     /// <summary>
     /// Call when the UI flow returns the player to the skill tree (e.g. "Back to Skill Tree" button).
     /// Plays the deposit sound only if the run awarded currency and the player's bank increased.
@@ -1740,6 +1766,7 @@ public class GameManager_Racing : MonoBehaviour
         if (skillTreeRoot != null)
             skillTreeRoot.SetActive(true);
         uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
+        RestoreInGameUnityAudioImmediate();
         ExitLoadingGameplayGate();
         carController?.SetExternalInputLock(true);
         _acceptRunEndContinueInput = false;
@@ -1783,6 +1810,11 @@ public class GameManager_Racing : MonoBehaviour
         uiManager?.UpdateRunSprockets(_sprocketsThisRun);
     }
 
+    private static bool IsRuntimeEnabled(Behaviour behaviour)
+    {
+        return behaviour != null && behaviour.isActiveAndEnabled;
+    }
+
     private void EnsureRefs()
     {
         if (cameraFollow == null) cameraFollow = FindObjectOfType<CameraFollow>(true);
@@ -1793,6 +1825,8 @@ public class GameManager_Racing : MonoBehaviour
         if (trackFuelSpawner == null) trackFuelSpawner = FindObjectOfType<TrackFuelSpawner>(true);
         if (trackHPSpawner == null) trackHPSpawner = FindObjectOfType<TrackHPSpawner>(true);
         if (helpPatronSpawner == null) helpPatronSpawner = TrackHelpPatronSpawner.EnsureExists();
+        if (voidWall == null) voidWall = RacingVoidWall.EnsureExists();
+        voidWall?.SetVoidParticlePrefab(voidParticlePrefab);
         if (icePathSpawner == null) icePathSpawner = FindObjectOfType<IcePathSpawner>(true);
         if (npcCarSpawner == null) npcCarSpawner = FindObjectOfType<NPCTrafficCarSpawner>(true);
         if (creatureSpawner == null) creatureSpawner = FindObjectOfType<TrackCreatureSpawner>(true);
@@ -1803,16 +1837,22 @@ public class GameManager_Racing : MonoBehaviour
         if (rollingLogSpawner == null) rollingLogSpawner = FindObjectOfType<RollingLogSpawner>(true);
         if (iceScreenFlashDriver == null) iceScreenFlashDriver = FindObjectOfType<IcePathScreenFlashDriver>(true);
         if (trackSpawnerQueue == null) trackSpawnerQueue = FindObjectOfType<TrackSpawnerQueue>(true);
+        if (terrainGrassPainter == null) terrainGrassPainter = FindObjectOfType<TerrainDetailGrassPainter>(true);
     }
 
     private IEnumerator CoHandleTrackGenerated(ProceduralTrackGenerator gen)
     {
         // Bake a road clip mask. Authored terrain grass maps are not rewritten.
-        if (terrainGrassPainter != null)
+        // Run on the painter so disabling that component actually stops this work.
+        if (IsRuntimeEnabled(terrainGrassPainter))
         {
             ApplyLoadingUiState("Clearing grass on road...", 0.62f);
             yield return null;
-            yield return StartCoroutine(terrainGrassPainter.CoPaint(trackGenerator));
+            yield return terrainGrassPainter.StartCoroutine(terrainGrassPainter.CoPaint(trackGenerator));
+        }
+        else if (terrainGrassPainter != null)
+        {
+            terrainGrassPainter.ApplyDisabledState();
         }
 
         ApplyLoadingUiState("Spawning player car...", 0.70f);
@@ -1867,37 +1907,51 @@ public class GameManager_Racing : MonoBehaviour
             helpPatronSpawner);
 
         uiManager?.SetLoadingState("Spawning creatures...", 0.76f);
-        creatureSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(creatureSpawner))
+            creatureSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
 
         
         uiManager?.SetLoadingState("Placing obstacles...", 0.72f);
-        trackObstacleSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(trackObstacleSpawner))
+            trackObstacleSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
 
         uiManager?.SetLoadingState("Placing environment...", 0.80f);
-        if (trackEnvironmentSpawner != null)
-            yield return trackEnvironmentSpawner.CoInitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(trackEnvironmentSpawner))
+            yield return trackEnvironmentSpawner.StartCoroutine(
+                trackEnvironmentSpawner.CoInitializeForRun(trackGenerator, carInstance.transform));
+        else if (trackEnvironmentSpawner != null)
+            trackEnvironmentSpawner.DespawnAllForDisabled();
         else
             yield return null;
 
         uiManager?.SetLoadingState("Spawning coins...", 0.84f);
-        trackCoinSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(trackCoinSpawner))
+            trackCoinSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
         uiManager?.SetLoadingState("Spawning pickups...", 0.86f);
-        trackFuelSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
-        trackHPSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
-        helpPatronSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(trackFuelSpawner))
+            trackFuelSpawner.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(trackHPSpawner))
+            trackHPSpawner.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(helpPatronSpawner))
+            helpPatronSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
         uiManager?.SetLoadingState("Spawning hazards...", 0.89f);
-        icePathSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
-        rollingLogSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
-        bounceBackObstacleSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(icePathSpawner))
+            icePathSpawner.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(rollingLogSpawner))
+            rollingLogSpawner.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(bounceBackObstacleSpawner))
+            bounceBackObstacleSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
         uiManager?.SetLoadingState("Spawning traffic...", 0.91f);
-        npcCarSpawner?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(npcCarSpawner))
+            npcCarSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
-        trackSpawnerQueue?.InitializeForRun(trackGenerator, carInstance.transform);
+        if (IsRuntimeEnabled(trackSpawnerQueue))
+            trackSpawnerQueue.InitializeForRun(trackGenerator, carInstance.transform);
         yield return null;
 
 
@@ -1918,6 +1972,8 @@ public class GameManager_Racing : MonoBehaviour
         _maxRunNormalizedProgress = 0f;
         _carRb = carInstance.GetComponent<Rigidbody>();
         _currencyAwarded = false;
+        _voidDeathThisRun = false;
+        _voidConsumeEnding = false;
         runEnded = false;
         uiManager?.HideRunComplete();
 
@@ -1925,6 +1981,12 @@ public class GameManager_Racing : MonoBehaviour
 
         if (distanceSystem != null && trackGenerator != null)
             distanceSystem.Configure(trackGenerator, carInstance.transform);
+
+        if (voidWall == null)
+            voidWall = RacingVoidWall.EnsureExists();
+        voidWall.SetVoidParticlePrefab(voidParticlePrefab);
+        Transform look = cameraFollow != null ? cameraFollow.transform : (Camera.main != null ? Camera.main.transform : carInstance.transform);
+        voidWall.Bind(trackGenerator, carInstance.transform, look, distanceSystem);
 
         if (cameraFollow != null)
             cameraFollow.SetTarget(carInstance.transform, snapImmediate: true);
@@ -1943,32 +2005,31 @@ public class GameManager_Racing : MonoBehaviour
             return;
 
         if (_ambientTrackParticles == null)
+            _ambientTrackParticles = FindObjectOfType<AmbientTrackParticles>(true);
+
+        // A disabled scene instance means "leave this off" — do not spawn a replacement.
+        if (_ambientTrackParticles != null && !_ambientTrackParticles.isActiveAndEnabled)
+            return;
+
+        if (_ambientTrackParticles == null && ambientParticlesPrefab != null)
         {
-            _ambientTrackParticles = FindObjectOfType<AmbientTrackParticles>();
-            if (_ambientTrackParticles == null && ambientParticlesPrefab != null)
-            {
-                GameObject go = Instantiate(ambientParticlesPrefab);
-                go.name = ambientParticlesPrefab.name;
-                _ambientTrackParticles = go.GetComponent<AmbientTrackParticles>();
-                if (_ambientTrackParticles == null)
-                    _ambientTrackParticles = go.AddComponent<AmbientTrackParticles>();
-            }
+            GameObject go = Instantiate(ambientParticlesPrefab);
+            go.name = ambientParticlesPrefab.name;
+            _ambientTrackParticles = go.GetComponent<AmbientTrackParticles>();
+            if (_ambientTrackParticles == null)
+                _ambientTrackParticles = go.AddComponent<AmbientTrackParticles>();
         }
 
-        if (_ambientTrackParticles != null)
+        if (IsRuntimeEnabled(_ambientTrackParticles))
             _ambientTrackParticles.Initialize(generator, car);
     }
 
     private bool RestartAllowedNow()
     {
-        // Once the run-end freeze has actually kicked in (results are up and gameplay is frozen),
-        // ALWAYS allow run-end input so the player can never get trapped by a lingering
-        // slow-mo owner. This is the safety net behind the hub purge / freeze cleanup.
-        if (runEnded && Time.timeScale <= 0.0001f)
+        // Results panel is up: accept continue immediately (wreck / slow-mo can keep playing).
+        if (runEnded)
             return true;
 
-        // Otherwise only allow continue after all slowmo/pause owners are done (lets the dramatic
-        // death-stop slow-mo play out before the freeze without being skippable early).
         return !TimeScaleHub.IsPaused
             && !TimeScaleHub.IsAnyActive;
     }
@@ -2039,30 +2100,33 @@ public class GameManager_Racing : MonoBehaviour
         yield return null;
         cameraFollow?.SnapToTargetImmediate();
 
-        // Cover loading → in-game swap with sealed black, then iris-open onto the track.
+        // Cover loading → in-game swap with sealed black.
         var iris = GooIrisScreenTransition.EnsureExists();
         iris.SnapSealed();
+
+        MuteInGameUnityAudio();
 
         uiManager?.HideLoading();
         ExitLoadingGameplayGate();
         uiManager?.SetSection(UIManager_Racing.UISection.InGameDefault);
         uiManager?.ShowRunCoins();
-        uiManager?.UpdateRunCoins(_pickupCoinsThisRun + _obstacleCoinsThisRun);
+        uiManager?.UpdateRunCoins(_pickupCoinsThisRun + _obstacleCoinsThisRun, false);
         uiManager?.UpdateRunSprockets(_sprocketsThisRun);
 
         carController?.SetExternalInputLock(true);
         _flowState = RunFlowState.InRun;
         SetProgressState(GameProgressState.InRun);
 
-        // DAY/RUN + TV static go up under sealed goo so they persist through the open,
-        // then keep their authored hold + fade after the iris finishes.
         RunStartIntroUI intro = runStartIntro;
         if (intro == null)
             intro = FindObjectOfType<RunStartIntroUI>(true);
         bool introShown = intro != null && intro.isActiveAndEnabled && intro.ShowIntroImmediate();
 
-        yield return iris.CoOpen(postLoadingIrisOpenSeconds);
+        BeginInGameUnityAudioFadeIn();
 
+        // DAY/RUN + TV static are already up under the sealed iris. Retract the goo
+        // from the center so loading reveals into the intro instead of cutting.
+        yield return iris.CoOpen(postLoadingIrisOpenSeconds);
         if (introShown)
             yield return intro.CoHoldAndFadeOut();
 
@@ -2224,7 +2288,7 @@ public class GameManager_Racing : MonoBehaviour
         iris.EnsureReadyToCloseOverScreen();
         iris.SetSortOrder(GooIrisScreenTransition.SortOverDialogue);
         DialogueUI.RefreshHostSortForIris();
-        yield return iris.CoCloseAndHold(restoreDefaultSort: false);
+        yield return iris.CoCloseFully(restoreDefaultSort: false);
 
         // Sealed black: tear down held init dialogue, show skill tree, start Init_SkillTree
         // UNDER the goo so it's already up as the iris opens.
@@ -2342,6 +2406,59 @@ public class GameManager_Racing : MonoBehaviour
             _musicIgnorePauseOriginal.Clear();
     }
 
+    private void MuteInGameUnityAudio()
+    {
+        if (_inGameAudioFadeCr != null)
+        {
+            StopCoroutine(_inGameAudioFadeCr);
+            _inGameAudioFadeCr = null;
+        }
+
+        if (AudioListener.volume > 0.001f)
+            _inGameAudioFullVolume = AudioListener.volume;
+        AudioListener.volume = 0f;
+    }
+
+    private void BeginInGameUnityAudioFadeIn()
+    {
+        if (_inGameAudioFadeCr != null)
+            StopCoroutine(_inGameAudioFadeCr);
+        _inGameAudioFadeCr = StartCoroutine(CoFadeInGameUnityAudio());
+    }
+
+    private IEnumerator CoFadeInGameUnityAudio()
+    {
+        float start = AudioListener.volume;
+        float end = Mathf.Clamp01(_inGameAudioFullVolume);
+        if (end <= 0.001f) end = 1f;
+        float dur = Mathf.Max(0.05f, inGameAudioFadeInSeconds);
+        float t = 0f;
+        while (t < dur)
+        {
+            // Loading hitch can produce a huge unscaledDeltaTime and finish the fade in one frame.
+            t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+            float u = Mathf.Clamp01(t / dur);
+            u = u * u * u;
+            AudioListener.volume = Mathf.Lerp(start, end, u);
+            yield return null;
+        }
+
+        AudioListener.volume = end;
+        _inGameAudioFadeCr = null;
+    }
+
+    private void RestoreInGameUnityAudioImmediate()
+    {
+        if (_inGameAudioFadeCr != null)
+        {
+            StopCoroutine(_inGameAudioFadeCr);
+            _inGameAudioFadeCr = null;
+        }
+
+        float end = Mathf.Clamp01(_inGameAudioFullVolume);
+        AudioListener.volume = end > 0.001f ? end : 1f;
+    }
+
 
     private void BakeNavMeshForTrack()
     {
@@ -2400,13 +2517,12 @@ public class GameManager_Racing : MonoBehaviour
 
     private void PlayRunCompleteCoinSound()
     {
-        if (runCompleteCoinClip == null) return;
-        Play2DClip(runCompleteCoinClip, runCompleteCoinVolume);
+        RacingUISoundManager.Get()?.PlayRunCompleteCoin();
     }
+
     public void PlayDepositCoinsSound()
     {
-        if (depositCoinsClip == null) return;
-        Play2DClip(depositCoinsClip, depositCoinsVolume);
+        RacingUISoundManager.Get()?.PlayCoinDeposit();
     }
 
     private void Play2DClip(AudioClip clip, float volume = 1f)

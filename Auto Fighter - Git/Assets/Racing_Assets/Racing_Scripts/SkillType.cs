@@ -166,6 +166,9 @@ public enum SkillType
     CoinFriendCooldown_Add = 4920,
     CoinFriendCooldown_Mul = 4921,
     CoinFriendValue_Add = 4930,
+
+    // Quest unlock. Purchasing the node adds the hook to the run inventory.
+    GrappleHookUnlock = 4940,
 }
 
 

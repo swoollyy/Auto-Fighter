@@ -38,7 +38,7 @@ public enum CreatureKillSource
 /// - All creatures use TRIGGER colliders to avoid disrupting car physics
 /// - Passive: Car drives through them, they die, give coins
 /// - Scared: spawn and idle on the road; player sighting sprints them down the course (large coin bounty); beast sighting uses the old off-road flee
-/// - Aggressive (beast): Player contact applies crash/knockback only; beast keeps hunting. Cross/bounce/log/thrown hits fling it with physics, then it dies/despawns (see <see cref="LaunchAggressiveBeastByObstacleThenDie"/>). Contact with a roadside shooter knocks that turret off its base.
+/// - Aggressive (beast): A charge hit applies a fuel-focus soft crash (or a full crash otherwise), then the beast backflips away and waits out its cooldown. Cross/bounce/log/thrown hits fling it with physics, then it dies/despawns (see <see cref="LaunchAggressiveBeastByObstacleThenDie"/>). Contact with a roadside shooter knocks that turret off its base.
 /// 
 /// REWARD SYSTEM:
 /// - Killed by CAR → Coins (handled here)
@@ -247,6 +247,9 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
     private float _scaredRunVarianceDeg;
     private float _scaredRunVarianceTargetDeg;
     private float _scaredRunVarianceRetargetAt;
+    /// <summary>0 when a critter is just spooked, 1 after the run has eased in. Keeps the opening from being a sidestep.</summary>
+    private float _scaredFleeReaction;
+    const float ScaredFleeReactionSeconds = 1.15f;
     
     // Movement intent (used to prevent spin-in-place when velocity is clamped to ~0 by obstacles/edges)
     private Vector3 _intendedPlanarMoveDir;
@@ -311,6 +314,7 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
     private Transform _currentChargeTarget;
 
     private float _lastNpcTrafficHitTime = -999f;
+    private float _nextBeastShoveTime = -999f;
     private const float NpcTrafficHitCooldown = 0.35f;
 
     protected bool isBullRushCharging = false;      // True during wind-up phase
@@ -329,6 +333,19 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
     /// <summary>Horizontal distance to target at rush launch (for overshoot end).</summary>
     private float _bullRushLaunchDirectDistance;
 
+    bool _chargeRetractActive;
+    float _chargeRetractT;
+    Vector3 _chargeRetractStart;
+    Vector3 _chargeRetractEnd;
+    Vector3 _chargeRetractDir;
+    Vector3 _chargeRetractFlipAxis;
+    Quaternion _chargeRetractStartRot;
+    float _chargeRetractStartGroundY;
+    float _chargeRetractEndGroundY;
+    const float ChargeRetractDuration = 0.62f;
+    const float ChargeRetractDistance = 20f;
+    const float ChargeRetractHeight = 2.6f;
+
     protected LineRenderer bullRushLineRenderer;
     protected float bullRushLineAlpha = 0f;
     protected bool bullRushLineFadingOut = false;
@@ -345,6 +362,7 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
     private Collider[] _threatColliderBuffer = new Collider[MAX_THREATS];
     private readonly Collider[] _creatureQueryBuffer = new Collider[32];
     private readonly Collider[] _npcOverlapBuffer = new Collider[24];
+    private readonly Collider[] _chargeTreeOverlap = new Collider[24];
     private Vector3 _combinedFleeDirection = Vector3.forward;
     private int _activeThreatCount = 0;
 
@@ -587,14 +605,18 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         // Update state machine
         UpdateStateMachine(dt);
 
-        // Update movement
-        UpdateMovement(dt);
+        if (_chargeRetractActive)
+            TickChargeRetract(dt);
+        else
+            UpdateMovement(dt);
 
-        // Update ground snapping
-        UpdateGroundSnap(dt);
-
-        // Update rotation
-        UpdateRotation(dt);
+        if (_chargeRetractActive)
+            ApplyChargeRetractSpin(Mathf.Clamp01(_chargeRetractT));
+        else
+        {
+            UpdateGroundSnap(dt);
+            UpdateRotation(dt);
+        }
 
         UpdateAnimation();
 
@@ -603,6 +625,13 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         {
             UpdateBullRushTelegraph(dt);
         }
+    }
+
+    void LateUpdate()
+    {
+        if (!_chargeRetractActive)
+            return;
+        ApplyChargeRetractSpin(Mathf.Clamp01(_chargeRetractT));
     }
 
     /// <summary>
@@ -673,7 +702,10 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
 
         // Aggressive beast rams roadside shooters off their base (they stop firing).
         if (TryKnockSideShooterFlying(other))
+        {
+            BeginChargeRetract(other.bounds.center);
             return;
+        }
 
         if (IsCrushingCollider(other, out float otherMass, out float otherSpeed))
         {
@@ -749,9 +781,19 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
                 break;
 
             case CreatureState.Fleeing:
-                currentFleeSpeed = behaviorType == CreatureBehaviorType.Passive && config != null
-                    ? config.passiveFleeBaseSpeed
-                    : config.scaredBaseFleeSpeed;
+                if (behaviorType == CreatureBehaviorType.Passive && config != null)
+                    currentFleeSpeed = config.passiveFleeBaseSpeed;
+                else if (behaviorType == CreatureBehaviorType.Scared)
+                {
+                    // Continue from the walk they were already doing. Base flee speed used to
+                    // replace that on the same frame, which read as a snap into a sprint.
+                    currentFleeSpeed = Mathf.Max(0f, currentSpeed);
+                    _scaredFleeReaction = 0f;
+                    _scaredRunVarianceDeg = 0f;
+                    _scaredRunVarianceTargetDeg = 0f;
+                }
+                else if (config != null)
+                    currentFleeSpeed = config.scaredBaseFleeSpeed;
                 PlaySound(runSound);
                 break;
 
@@ -876,15 +918,9 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
                         SetState(CreatureState.Fleeing);
 
                     if (hasAggressiveThreat)
-                    {
-                        currentFleeSpeed = Mathf.Max(currentFleeSpeed, config.scaredBaseFleeSpeed) *
-                                           Mathf.Max(1f, config.scaredAggressiveFleeSpeedMultiplier);
                         UpdateFleeing(dt);
-                    }
                     else
-                    {
                         UpdateScaredOnTrackRun(dt);
-                    }
                 }
                 else
                 {
@@ -894,15 +930,9 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
 
             case CreatureState.Fleeing:
                 if (hasAggressiveThreat)
-                {
-                    currentFleeSpeed = Mathf.Max(currentFleeSpeed, config.scaredBaseFleeSpeed) *
-                                       Mathf.Max(1f, config.scaredAggressiveFleeSpeedMultiplier);
                     UpdateFleeing(dt);
-                }
                 else
-                {
                     UpdateScaredOnTrackRun(dt);
-                }
 
                 bool playerFar = !playerDetected || playerDistance > config.scaredDetectionRadius * 2f;
                 bool aggroFar = !threatIsAggressive || threatTransform == null ||
@@ -990,9 +1020,17 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         targetLateralOffset = Mathf.Clamp(targetLateralOffset, -maxLat, maxLat);
     }
 
+    float TickScaredFleeReaction(float dt, float seconds = ScaredFleeReactionSeconds)
+    {
+        float step = dt / Mathf.Max(0.05f, seconds);
+        _scaredFleeReaction = Mathf.MoveTowards(_scaredFleeReaction, 1f, step);
+        float t = Mathf.Clamp01(_scaredFleeReaction);
+        return t * t * (3f - 2f * t);
+    }
+
     /// <summary>
     /// Sprint down the course so the player has to chase on the asphalt.
-    /// Veers away from the player's side and weaves a few degrees instead of running dead-straight.
+    /// Steering away from the player eases in after the run has started.
     /// </summary>
     private void UpdateScaredOnTrackRun(float dt)
     {
@@ -1001,8 +1039,21 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         ClampScaredToRoadIfRequired(force: true);
 
         float target = Mathf.Max(config.scaredBaseFleeSpeed, config.scaredPlayerTrackRunSpeed);
-        currentFleeSpeed = Mathf.MoveTowards(currentFleeSpeed, target, Mathf.Max(0.01f, config.scaredSpeedBuildupRate) * dt);
+        // Break out of the walk in a fraction of a second, then climb to the sprint.
+        // The old path assigned the full run speed on the spook frame.
+        float breakaway = target * 0.32f;
+        if (currentFleeSpeed < breakaway)
+        {
+            float kick = Mathf.Max(target * 2.4f, config.scaredSpeedBuildupRate);
+            currentFleeSpeed = Mathf.MoveTowards(currentFleeSpeed, breakaway, kick * dt);
+        }
+        else
+        {
+            float build = Mathf.Max(config.scaredSpeedBuildupRate, target * 0.85f);
+            currentFleeSpeed = Mathf.MoveTowards(currentFleeSpeed, target, build * dt);
+        }
         currentSpeed = currentFleeSpeed;
+        float reaction = TickScaredFleeReaction(dt, 0.4f);
 
         spawner.SamplePath(currentDistanceAlongTrack, out _, out Vector3 pathForward);
         Vector3 flatForward = pathForward;
@@ -1033,28 +1084,19 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
             float playerSide = Vector3.Dot(toPlayer, right);
             float absSide = Mathf.Abs(playerSide);
 
-            float awaySign;
-            if (absSide > 0.25f)
+            // A player nearly dead ahead used to force an instant lane change.
+            // Lean away only once they are clearly off to one side, and only as the run settles.
+            const float sideGate = 1.5f;
+            if (absSide > sideGate)
             {
-                awaySign = -Mathf.Sign(playerSide);
+                float awaySign = -Mathf.Sign(playerSide);
+                float sideInfluence = Mathf.Clamp01((absSide - sideGate) / 2.5f);
+                dodgeDeg = awaySign * awayMax * awayStrength * sideInfluence * reaction;
             }
-            else
-            {
-                float maxLatForDodge = GetScaredOnRoadLateralLimit();
-                float roomRight = maxLatForDodge - currentLateralOffset;
-                float roomLeft = maxLatForDodge + currentLateralOffset;
-                awaySign = roomRight >= roomLeft ? 1f : -1f;
-            }
-
-            float detect = Mathf.Max(0.01f, config.scaredDetectionRadius);
-            float closeness = Mathf.Clamp01(1f - (playerDistance / (detect * 1.25f)));
-            float sideMag = Mathf.Clamp01(absSide / Mathf.Max(1.2f, GetRoadHalfWidth() * 0.65f));
-            float dodgeAmt = Mathf.Lerp(0.4f, 1f, Mathf.Max(closeness, sideMag));
-            dodgeDeg = awaySign * awayMax * awayStrength * dodgeAmt;
         }
 
         float maxYaw = Mathf.Max(awayMax, variance);
-        float yawDeg = Mathf.Clamp(_scaredRunVarianceDeg + dodgeDeg, -maxYaw, maxYaw);
+        float yawDeg = Mathf.Clamp(_scaredRunVarianceDeg * reaction + dodgeDeg, -maxYaw, maxYaw);
         Vector3 runDir = Quaternion.AngleAxis(yawDeg, Vector3.up) * flatForward;
         runDir.y = 0f;
         if (runDir.sqrMagnitude < 1e-6f)
@@ -1085,6 +1127,9 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         // Update bull rush cooldown (always ticks down)
         if (bullRushCooldownTimer > 0f)
             bullRushCooldownTimer -= dt;
+
+        if (_chargeRetractActive)
+            return;
 
         // Rising edge: player just entered engage range — bull rush must be ready.
         // (Hunting critters/NPCs used to arm cooldown via EndBullRush aborts.)
@@ -1646,6 +1691,8 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         float fleeMax = behaviorType == CreatureBehaviorType.Passive
             ? config.passiveFleeMaxSpeed
             : config.scaredMaxFleeSpeed;
+        if (behaviorType == CreatureBehaviorType.Scared && threatIsAggressive)
+            fleeMax *= Mathf.Max(1f, config.scaredAggressiveFleeSpeedMultiplier);
         float fleeBuild = behaviorType == CreatureBehaviorType.Passive
             ? config.passiveFleeBuildupRate
             : config.scaredSpeedBuildupRate;
@@ -1661,8 +1708,15 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
 
         Vector3 right = Vector3.Cross(Vector3.up, flatForward).normalized;
 
-        // Flee direction (away from player/threats), then steer around obstacles so we don't run into them
+        // Flee direction (away from player/threats), then steer around obstacles so we don't run into them.
+        // Critters blend from track-forward so the first moment is a run, not a snap turn.
         Vector3 fleeDirection = GetFleeDirection();
+        if (behaviorType == CreatureBehaviorType.Scared)
+        {
+            float reaction = TickScaredFleeReaction(dt);
+            if (flatForward.sqrMagnitude > 0.0001f && fleeDirection.sqrMagnitude > 0.0001f)
+                fleeDirection = Vector3.Slerp(flatForward, fleeDirection.normalized, reaction);
+        }
         if (enableMovementAvoidance && GetAvoidanceLayerMask().value != 0 && fleeDirection.sqrMagnitude > 0.0001f)
         {
             float step = currentSpeed * dt;
@@ -2291,11 +2345,29 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
 
         transform.position = newPos;
 
+        bool knockedShooter = false;
         if (obstacleClampBlocked)
-            TryKnockSideShooterFlying(obstacleClampHit.collider);
+            knockedShooter = TryKnockSideShooterFlying(obstacleClampHit.collider);
 
-        if (isBullRushActive && obstacleClampBlocked && config != null && config.bullRushObstaclePushEnabled)
-            TryBullRushDisplaceObstacle(obstacleClampHit, shoveDir, currentSpeed);
+        if (obstacleClampBlocked)
+            TryFastFallTreeFromCharge(obstacleClampHit.collider);
+        TryFastFallTreesOverlappingCharge();
+
+        if ((isBullRushActive || IsChargeStrike()) &&
+            !isDead &&
+            !_forcefieldPhysicsLaunchActive &&
+            !_chargeRetractActive)
+        {
+            bool blockedBySolid = obstacleClampBlocked && !IsRoadOrTerrainCollider(obstacleClampHit.collider);
+            bool pushed = false;
+            if (!knockedShooter && isBullRushActive && blockedBySolid && config != null && config.bullRushObstaclePushEnabled)
+                pushed = TryBullRushDisplaceObstacle(obstacleClampHit, shoveDir, currentSpeed);
+
+            bool playerOrNpc = blockedBySolid &&
+                (IsPlayerCollider(obstacleClampHit.collider) || IsNpcTrafficCollider(obstacleClampHit.collider));
+            if (!pushed && !playerOrNpc && (knockedShooter || blockedBySolid))
+                BeginChargeRetract(obstacleClampBlocked ? obstacleClampHit.point : transform.position);
+        }
 
         Vector3 delta = transform.position - prevPos;
         delta.y = 0f;
@@ -2425,23 +2497,23 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
     /// <summary>
     /// During bull rush, impart planar velocity to dynamic obstacles we run into (no tunneling — clamp runs every frame).
     /// </summary>
-    private void TryBullRushDisplaceObstacle(in RaycastHit hit, Vector3 planarShoveDir, float rushSpeed)
+    private bool TryBullRushDisplaceObstacle(in RaycastHit hit, Vector3 planarShoveDir, float rushSpeed)
     {
         if (!isBullRushActive || config == null || !config.bullRushObstaclePushEnabled)
-            return;
-        if (hit.collider == null) return;
-        if (IsPlayerCollider(hit.collider)) return;
-        if (hit.collider.GetComponentInParent<NPCTrafficCar>() != null) return;
-        if (hit.collider.GetComponentInParent<TrackSideShooterObstacle>() != null) return;
+            return false;
+        if (hit.collider == null) return false;
+        if (IsPlayerCollider(hit.collider)) return false;
+        if (hit.collider.GetComponentInParent<NPCTrafficCar>() != null) return false;
+        if (hit.collider.GetComponentInParent<TrackSideShooterObstacle>() != null) return false;
 
         Rigidbody obstacleRb = hit.collider.attachedRigidbody;
         if (obstacleRb == null)
             obstacleRb = hit.collider.GetComponentInParent<Rigidbody>();
-        if (obstacleRb == null || obstacleRb.isKinematic) return;
-        if (obstacleRb.transform == transform || obstacleRb.transform.IsChildOf(transform)) return;
+        if (obstacleRb == null || obstacleRb.isKinematic) return false;
+        if (obstacleRb.transform == transform || obstacleRb.transform.IsChildOf(transform)) return false;
 
         if (config.bullRushObstacleMaxPushMass > 0f && obstacleRb.mass > config.bullRushObstacleMaxPushMass)
-            return;
+            return false;
 
         planarShoveDir.y = 0f;
         if (planarShoveDir.sqrMagnitude < 1e-6f)
@@ -2449,14 +2521,96 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
             planarShoveDir = bullRushDirection.sqrMagnitude > 0.01f ? bullRushDirection : transform.forward;
             planarShoveDir.y = 0f;
         }
-        if (planarShoveDir.sqrMagnitude < 1e-6f) return;
+        if (planarShoveDir.sqrMagnitude < 1e-6f) return false;
         planarShoveDir.Normalize();
 
         float dv = config.bullRushObstaclePushVelocityChange + Mathf.Max(0f, rushSpeed) * config.bullRushObstaclePushSpeedScale;
         dv = Mathf.Min(dv, config.bullRushObstaclePushMaxVelocityChange);
-        if (dv <= 0f) return;
+        if (dv <= 0f) return false;
 
         obstacleRb.AddForce(planarShoveDir * dv, ForceMode.VelocityChange);
+        return true;
+    }
+
+    static bool IsRoadOrTerrainCollider(Collider col)
+    {
+        if (col == null || col is TerrainCollider)
+            return true;
+        int ground = LayerMask.GetMask("Road", "RoadSurface", "Grass", "Water");
+        return (ground & (1 << col.gameObject.layer)) != 0;
+    }
+
+    bool IsChargeStrike()
+    {
+        if (behaviorType != CreatureBehaviorType.Aggressive || isDead || isBullRushCharging)
+            return false;
+        if (!isBullRushActive && currentState != CreatureState.Charging)
+            return false;
+        return currentSpeed >= 3f;
+    }
+
+    Vector3 ChargeStrikeVelocity()
+    {
+        if (isBullRushActive && bullRushDirection.sqrMagnitude > 0.01f)
+            return bullRushDirection * Mathf.Max(currentSpeed, 8f);
+        if (currentVelocity.sqrMagnitude > 0.25f)
+            return currentVelocity;
+        return transform.forward * Mathf.Max(currentSpeed, 8f);
+    }
+
+    void TryFastFallTreeFromCharge(Collider col)
+    {
+        if (!IsChargeStrike() || col == null)
+            return;
+
+        Collider self = hitCollider != null ? hitCollider : GetComponent<Collider>();
+        TreeHitReactions.TryBeginTreeFallFromHit(
+            col,
+            self,
+            transform.position,
+            ChargeStrikeVelocity(),
+            Mathf.Max(currentSpeed, 8f),
+            fastFall: true);
+    }
+
+    /// <summary>
+    /// A charging beast is kinematic, so a trunk does not get a physics impact.
+    /// Overlap the body and slam any tree it is actually touching.
+    /// </summary>
+    void TryFastFallTreesOverlappingCharge()
+    {
+        if (!IsChargeStrike())
+            return;
+
+        Collider body = hitCollider != null ? hitCollider : GetComponent<Collider>();
+        Vector3 center = body != null ? body.bounds.center : transform.position + Vector3.up;
+        float radius = 1.15f;
+        if (body != null)
+            radius = Mathf.Max(body.bounds.extents.x, body.bounds.extents.z, 0.4f) + 0.25f;
+
+        int count = Physics.OverlapSphereNonAlloc(
+            center,
+            radius,
+            _chargeTreeOverlap,
+            ~0,
+            QueryTriggerInteraction.Collide);
+
+        Vector3 velocity = ChargeStrikeVelocity();
+        float speed = Mathf.Max(currentSpeed, 8f);
+        for (int i = 0; i < count; i++)
+        {
+            Collider other = _chargeTreeOverlap[i];
+            _chargeTreeOverlap[i] = null;
+            if (other == null || IsOwnObstacleCollider(other))
+                continue;
+            TreeHitReactions.TryBeginTreeFallFromHit(
+                other,
+                body,
+                transform.position,
+                velocity,
+                speed,
+                fastFall: true);
+        }
     }
 
     /// <summary>
@@ -2471,18 +2625,7 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         if (shooter == null || shooter.IsKnockedOffBase)
             return false;
 
-        Vector3 planar = currentVelocity;
-        planar.y = 0f;
-        if (planar.sqrMagnitude < 0.04f)
-        {
-            planar = isBullRushActive && bullRushDirection.sqrMagnitude > 0.01f
-                ? bullRushDirection
-                : transform.forward;
-            planar.y = 0f;
-        }
-        if (planar.sqrMagnitude < 1e-6f)
-            planar = Vector3.forward;
-        planar.Normalize();
+        Vector3 planar = ChargeStrikeDirection(col.bounds.center);
 
         float speed = Mathf.Max(currentSpeed, currentVelocity.magnitude, 6f);
         float horiz = Mathf.Min(
@@ -3061,6 +3204,7 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         if (obstacleCollider.GetComponentInParent<CrossTrackObstacle>() != null) return true;
         if (obstacleCollider.GetComponentInParent<TrackObstacleBounceBack>() != null) return true;
         if (obstacleCollider.GetComponentInParent<ThrownObstacle>() != null) return true;
+        if (TreeHitReactions.IsTree(obstacleCollider)) return true;
         return false;
     }
 
@@ -3172,6 +3316,18 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
                 return;
             }
 
+            if (TreeHitReactions.IsTree(obstacleCollider))
+            {
+                TreeHitReactions.TryBeginTreeFallFromHit(
+                    obstacleCollider,
+                    GetComponent<Collider>(),
+                    transform.position,
+                    GetComponent<Rigidbody>() != null ? GetComponent<Rigidbody>().velocity : transform.forward,
+                    Mathf.Max(obstacleSpeed, 5f),
+                    fastFall: IsChargeStrike());
+                return;
+            }
+
             if (!IsLethalObstacleFamilyForAggressiveBeast(obstacleCollider))
                 return;
 
@@ -3217,23 +3373,52 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
 
         // CHECK FOR ARMED FORCEFIELD FIRST
         // Only aggressive creatures (beast) are forcefield-intercepted.
+        // Route through the forcefield itself. Killing here first disables the beast before
+        // the bubble can launch it, so the car ghosts through with the forcefield still armed.
         var forcefield = playerCollider.GetComponentInParent<CarForcefield>();
         if (forcefield != null && forcefield.IsArmed && IsLargeCreature)
         {
-            // The forcefield will handle this via its own trigger detection
-            // Just call KilledByForcefield directly to ensure it happens
-            KilledByForcefield();
-            return;
+            Collider self = null;
+            if (_allColliders != null)
+            {
+                for (int i = 0; i < _allColliders.Length; i++)
+                {
+                    if (_allColliders[i] != null)
+                    {
+                        self = _allColliders[i];
+                        break;
+                    }
+                }
+            }
+            if (self == null)
+                self = GetComponent<Collider>();
+
+            bool launched = self != null && forcefield.TryInterceptObstacleForOverlapHit(self);
+            if (launched || isDead || _forcefieldPhysicsLaunchActive)
+                return;
         }
 
         // Large creatures (beast / gorilla): slam the car, stay alive, and go idle.
         if (IsLargeCreature)
         {
+            if (_chargeRetractActive)
+                return;
+
+            CarController hitCar = playerCollider.GetComponentInParent<CarController>();
+            if (hitCar != null && hitCar.FuelFocusSoftCrash && behaviorType == CreatureBehaviorType.Aggressive)
+            {
+                NotifyFuelFocusPlayerHit(hitCar, playerCollider.ClosestPoint(transform.position), hitCar.CurrentSpeed);
+                return;
+            }
+
             CausePlayerCrash(playerCollider);
-            HideBullRushTelegraph();
-            EndBullRush();
-            ReleaseHeldThrowerProp();
-            SetState(CreatureState.Idle);
+            if (!IsPlayerChargeHit() || !BeginChargeRetract(playerCollider.bounds.center))
+            {
+                HideBullRushTelegraph();
+                EndBullRush();
+                ReleaseHeldThrowerProp();
+                SetState(CreatureState.Idle);
+            }
             return;
         }
 
@@ -3247,6 +3432,15 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
     /// Flings the aggressive beast away from the obstacle, then kills it after a short delay (tunable in inspector).
     /// Uses the same physics takeover as the forcefield path (non-kinematic RB, colliders solid).
     /// </summary>
+    /// <summary>
+    /// Tree hit — stop hunting and take a light physics fling, then die.
+    /// </summary>
+    public void ApplyTreeHit(Collider treeCollider, float impactSpeed)
+    {
+        if (isDead || !IsLargeCreature || _forcefieldPhysicsLaunchActive) return;
+        LaunchAggressiveBeastByObstacleThenDie(treeCollider, Mathf.Max(impactSpeed, 4f));
+    }
+
     protected virtual void LaunchAggressiveBeastByObstacleThenDie(Collider obstacleCollider, float obstacleSpeed)
     {
         if (isDead || !IsLargeCreature || obstacleCollider == null) return;
@@ -3419,14 +3613,20 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         if (!isChargeHit && currentSpeed < minCrushSpeed)
             return;
 
+        if (_chargeRetractActive)
+            return;
+
         _lastNpcTrafficHitTime = Time.time;
         CauseNpcTrafficCrash(npcCollider, npcTraffic);
 
-        HideBullRushTelegraph();
-        EndBullRush();
-        vehicleChaseTransform = null;
-        _currentChargeTarget = null;
-        SetState(CreatureState.Idle);
+        if (!BeginChargeRetract(npcCollider.bounds.center))
+        {
+            HideBullRushTelegraph();
+            EndBullRush();
+            vehicleChaseTransform = null;
+            _currentChargeTarget = null;
+            SetState(CreatureState.Idle);
+        }
     }
 
     protected virtual void CauseNpcTrafficCrash(Collider npcCollider, NPCTrafficCar npcTraffic)
@@ -3441,7 +3641,242 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
                 : 10f;
         impactSpeed = Mathf.Max(impactSpeed, 8f);
 
-        npcTraffic.ForceCrashFromForcefield(transform.position, impactSpeed, npcCollider != null ? npcCollider : hitCollider);
+        Vector3 strike = ChargeStrikeDirection(npcCollider != null ? npcCollider.bounds.center : npcTraffic.transform.position);
+        npcTraffic.LaunchFromBeastCharge(strike, impactSpeed, npcCollider != null ? npcCollider : hitCollider);
+    }
+
+    /// <summary>
+    /// True while the beast is committed to a charge the player can be hit by.
+    /// </summary>
+    bool IsPlayerChargeHit()
+    {
+        if (behaviorType != CreatureBehaviorType.Aggressive || isDead)
+            return false;
+        if (isBullRushActive || isBullRushCharging)
+            return true;
+        return IsChargeStrike();
+    }
+
+    /// <summary>
+    /// Fuel-focus contact from either the beast trigger or the car's own collision.
+    /// A charge applies the soft-crash slowdown. Anything else still shoves the car back.
+    /// Safe to call from both sides of the same hit.
+    /// </summary>
+    public void NotifyFuelFocusPlayerHit(CarController car, Vector3 contactPoint, float impactSpeed)
+    {
+        if (car == null || isDead || !car.FuelFocusSoftCrash)
+            return;
+        if (behaviorType != CreatureBehaviorType.Aggressive)
+            return;
+        if (_chargeRetractActive)
+            return;
+
+        bool chargeHit = IsPlayerChargeHit();
+        if (chargeHit)
+            ApplyChargeSoftCrash(car, contactPoint, impactSpeed);
+        else
+            ShovePlayerBackWithoutCrash(car);
+
+        if (!chargeHit || !BeginChargeRetract(contactPoint))
+        {
+            HideBullRushTelegraph();
+            EndBullRush();
+            ReleaseHeldThrowerProp();
+            SetState(CreatureState.Idle);
+        }
+    }
+
+    /// <summary>
+    /// Planar direction of this hit. Struck objects fly this way. The backflip uses the opposite.
+    /// </summary>
+    Vector3 ChargeStrikeDirection(Vector3 hitWorldPoint)
+    {
+        Vector3 forward = Vector3.zero;
+        if ((isBullRushActive || isBullRushCharging) && bullRushDirection.sqrMagnitude > 0.01f)
+            forward = bullRushDirection;
+        else if (_hasIntendedPlanarMoveDir && _intendedPlanarMoveDir.sqrMagnitude > 0.01f)
+            forward = _intendedPlanarMoveDir;
+        else if (currentVelocity.sqrMagnitude > 0.25f)
+            forward = currentVelocity;
+        else
+            forward = hitWorldPoint - transform.position;
+
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = transform.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+        return forward.normalized;
+    }
+
+    /// <summary>
+    /// Fuel-focus charge hit: same speed loss, fuel hit, crash sound, and camera shake as other soft crashes.
+    /// The car is launched along the strike, opposite the beast's backflip.
+    /// </summary>
+    void ApplyChargeSoftCrash(CarController car, Vector3 contactPoint, float reportedSpeed)
+    {
+        if (car == null || Time.time < _nextBeastShoveTime)
+            return;
+        _nextBeastShoveTime = Time.time + 0.75f;
+
+        bool bullRush = isBullRushActive || isBullRushCharging;
+        float multiplier = bullRush && config != null ? Mathf.Max(1f, config.bullRushImpactMultiplier) : 1f;
+        float impactSpeed = config != null
+            ? config.aggressiveChargeSpeed * (bullRush ? config.bullRushSpeedMultiplier : 1f)
+            : 12f;
+        impactSpeed = Mathf.Max(impactSpeed, reportedSpeed, 10f);
+
+        float severity = config != null
+            ? Mathf.Clamp01(config.impactCrashSeverity * multiplier)
+            : 0.85f;
+        severity = Mathf.Max(severity, bullRush ? 0.85f : 0.7f);
+
+        Vector3 strike = ChargeStrikeDirection(contactPoint);
+        car.ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, severity, this);
+        float launchSpeed = config != null ? config.softCrashShoveSpeed * multiplier : 18f;
+        car.ApplyBeastStrikeLaunch(strike, Mathf.Max(impactSpeed, launchSpeed));
+    }
+
+    /// <summary>
+    /// After a charge connects, hop backward with a full backflip, then wait out the existing rush cooldown.
+    /// </summary>
+    bool BeginChargeRetract(Vector3 hitWorldPoint)
+    {
+        if (behaviorType != CreatureBehaviorType.Aggressive || isDead || _forcefieldPhysicsLaunchActive)
+            return false;
+        if (_chargeRetractActive)
+            return true;
+
+        bool charging = isBullRushActive || isBullRushCharging || IsChargeStrike() || currentState == CreatureState.Charging;
+        if (!charging)
+            return false;
+
+        Vector3 back = -ChargeStrikeDirection(hitWorldPoint);
+
+        _chargeRetractDir = back;
+        _chargeRetractStart = transform.position;
+        _chargeRetractStartGroundY = transform.position.y;
+        _chargeRetractEnd = _chargeRetractStart + back * ChargeRetractDistance;
+        _chargeRetractEndGroundY = SampleRetractGroundY(_chargeRetractEnd, _chargeRetractStartGroundY);
+        _chargeRetractEnd.y = _chargeRetractEndGroundY;
+
+        Transform visual = visualRoot != null ? visualRoot : transform;
+        _chargeRetractStartRot = visual.rotation;
+        _chargeRetractFlipAxis = Vector3.Cross(Vector3.up, back);
+        if (_chargeRetractFlipAxis.sqrMagnitude < 0.0001f)
+            _chargeRetractFlipAxis = transform.right;
+        _chargeRetractFlipAxis.Normalize();
+        _chargeRetractT = 0f;
+        _chargeRetractActive = true;
+
+        HideBullRushTelegraph();
+        EndBullRush();
+        ReleaseHeldThrowerProp();
+        vehicleChaseTransform = null;
+        _currentChargeTarget = null;
+        currentSpeed = 0f;
+        if (currentState != CreatureState.Idle)
+            SetState(CreatureState.Idle);
+        return true;
+    }
+
+    void TickChargeRetract(float dt)
+    {
+        _chargeRetractT += dt / Mathf.Max(0.05f, ChargeRetractDuration);
+        float t = Mathf.Clamp01(_chargeRetractT);
+        float along = t * t * (3f - 2f * t);
+        float arc = 4f * ChargeRetractHeight * t * (1f - t);
+
+        Vector3 pos = Vector3.Lerp(_chargeRetractStart, _chargeRetractEnd, along);
+        float ground = Mathf.Lerp(_chargeRetractStartGroundY, _chargeRetractEndGroundY, along);
+        pos.y = ground + arc;
+        transform.position = pos;
+        currentSpeed = 0f;
+        currentVelocity = Vector3.zero;
+
+        if (t < 1f)
+            return;
+
+        _chargeRetractActive = false;
+        pos.y = _chargeRetractEndGroundY;
+        transform.position = pos;
+        Quaternion upright = Quaternion.LookRotation(_chargeRetractDir, Vector3.up);
+        Transform visual = visualRoot != null ? visualRoot : transform;
+        visual.rotation = upright;
+        SyncTrackStateFromTransform();
+        if (config != null && config.aggressiveIdleUseBugMovement)
+            CaptureIdleAnchor();
+    }
+
+    void ApplyChargeRetractSpin(float t)
+    {
+        t = Mathf.Clamp01(t);
+        Quaternion upright = Quaternion.LookRotation(
+            _chargeRetractDir.sqrMagnitude > 0.0001f ? _chargeRetractDir : transform.forward,
+            Vector3.up);
+        Quaternion baseRot = Quaternion.Slerp(_chargeRetractStartRot, upright, t);
+        Quaternion spin = Quaternion.AngleAxis(-360f * t, _chargeRetractFlipAxis) * baseRot;
+        if (t >= 1f)
+            spin = upright;
+        Transform visual = visualRoot != null ? visualRoot : transform;
+        visual.rotation = spin;
+    }
+
+    float SampleRetractGroundY(Vector3 world, float fallback)
+    {
+        Vector3 origin = world + Vector3.up * Mathf.Max(1f, groundRayHeight);
+        float distance = groundRayHeight + groundRayDistance + 12f;
+        if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, distance, groundLayer, QueryTriggerInteraction.Ignore))
+            return hit.point.y + groundOffset;
+        return fallback;
+    }
+
+    /// <summary>
+    /// Meteor / thrown-obstacle hit. Beasts are trigger bodies, so this is called directly
+    /// when a projectile overlaps them. Aggressive beasts take the lethal fling; smaller creatures die.
+    /// </summary>
+    public void ApplyProjectileImpact(Collider source, float impactSpeed)
+    {
+        if (isDead || source == null)
+            return;
+        if (_forcefieldPhysicsLaunchActive)
+            return;
+
+        if (IsLargeCreature)
+        {
+            LaunchAggressiveBeastByObstacleThenDie(source, Mathf.Max(impactSpeed, minCrushSpeed + 1f));
+            return;
+        }
+
+        killSource = CreatureKillSource.Other;
+        Die();
+    }
+
+    /// <summary>
+    /// Fuel-focus beast hit that is not a charge: launch the car along the strike. No crash state, no spin.
+    /// </summary>
+    void ShovePlayerBackWithoutCrash(CarController car)
+    {
+        if (Time.time < _nextBeastShoveTime)
+            return;
+        _nextBeastShoveTime = Time.time + 0.75f;
+
+        if (car == null)
+            return;
+
+        bool bullRush = isBullRushActive && config != null && config.useBullRush;
+        float multiplier = bullRush && config != null ? Mathf.Max(1f, config.bullRushImpactMultiplier) : 1f;
+        float configured = (config != null ? config.softCrashShoveSpeed : 16f) * multiplier;
+        Vector3 strike = ChargeStrikeDirection(car.transform.position);
+        car.ApplyBeastStrikeLaunch(strike, Mathf.Max(7f, configured));
+
+        if (config != null && config.despawnAfterHit)
+        {
+            if (bullRush)
+                EndBullRush();
+            currentSpeed = 0f;
+        }
     }
 
     /// <summary>
@@ -3459,20 +3894,8 @@ public partial class TrackCreature : MonoBehaviour, IDamageable, ITurretDamageab
         bool isBullRushHit = isBullRushActive && config.useBullRush;
         float impactMultiplier = isBullRushHit ? Mathf.Max(1f, config.bullRushImpactMultiplier) : 1f;
 
-        // Calculate hit direction
-        Vector3 hitDirection;
-        if (isBullRushHit && bullRushDirection.sqrMagnitude > 0.01f)
-        {
-            // Use the bull rush direction (the way we were charging)
-            hitDirection = bullRushDirection;
-        }
-        else
-        {
-            // Use direction from creature to car
-            hitDirection = (carController.transform.position - transform.position).normalized;
-        }
-        hitDirection.y = 0f;
-        hitDirection.Normalize();
+        // Same direction the charge is traveling, opposite the backflip.
+        Vector3 hitDirection = ChargeStrikeDirection(carController.transform.position);
 
         // Calculate impact speed
         float baseImpactSpeed = isBullRushHit

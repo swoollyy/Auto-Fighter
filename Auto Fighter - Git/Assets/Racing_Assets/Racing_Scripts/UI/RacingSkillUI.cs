@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using AutoFighter.Core;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -39,8 +40,8 @@ public class RacingSkillUI : MonoBehaviour
     [SerializeField] private bool forceDeferredBuild = true;
     [SerializeField] private bool enableLegacyPanelToggleRaycastFallback = false;
 
-    [Tooltip("When the skill info card is open, a left-click that is not on the card, Buy, a skill node, or toolbar closes the card (no invisible blocking layer).")]
-    [SerializeField] private bool dismissDetailOnOutsideClick = true;
+    [Tooltip("Legacy: click-outside dismiss. Hover now owns the detail card; leave off.")]
+    [SerializeField] private bool dismissDetailOnOutsideClick = false;
 
     [Header("Tree View - Gamepad")]
     [SerializeField] private bool enableGamepadPanZoom = true;
@@ -81,10 +82,12 @@ public class RacingSkillUI : MonoBehaviour
     private RacingQuestUnlockManager questMgr;
     private GameManager_Racing gameManager;
     private readonly List<RacingSkillUIEntry> entries = new();
-    private RacingSkillUIEntry selectedEntry;
+    private RacingSkillUIEntry hoveredEntry;
     private bool buildSucceeded;
     private int _lastPanelToggleFrame = -9999;
     private bool _tutorialInputLocked;
+    private bool _tutorialDetailPinned;
+    private readonly List<RaycastResult> _hoverRaycastResults = new List<RaycastResult>(16);
 
     void Awake()
     {
@@ -136,7 +139,22 @@ public class RacingSkillUI : MonoBehaviour
                 TryDismissDetailOnOutsideClick();
         }
 
+        UpdateSkillHoverFromPointer();
         HandlePanelSelectionSafety();
+    }
+
+    /// <summary>True while the pointer is over this skill node.</summary>
+    public bool IsHovering(RacingSkillUIEntry entry) => entry != null && hoveredEntry == entry;
+
+    /// <summary>
+    /// Keep the inspect card up after a tutorial hover (cost callout / follow-up dialogue)
+    /// even if the cursor leaves the node.
+    /// </summary>
+    public void SetTutorialDetailPinned(bool pinned)
+    {
+        _tutorialDetailPinned = pinned;
+        if (!pinned)
+            ApplyHoverDetailVisibility();
     }
 
     public void BindGameManager(GameManager_Racing gm) => gameManager = gm;
@@ -205,7 +223,7 @@ public class RacingSkillUI : MonoBehaviour
     {
         if (GameplayUIInputGuard.IsGameplayUiNavigationBlocked || _tutorialInputLocked) return;
 
-        ClearSelection();
+        ClearHover();
         // HideInfo only — HideImmediate deactivates detailPanel.root, which is wired to the
         // SkillTree GameObject in scene, so it was killing the whole tree on Play.
         detailPanel?.HideInfo();
@@ -262,7 +280,7 @@ public class RacingSkillUI : MonoBehaviour
         if (!inventoryPanelUI)
             inventoryPanelUI = FindObjectOfType<RacingRunInventoryPanelUI>(true);
 
-        DismissSkillDetailForPanelSwitch();
+        HideSkillDetailFromHover(force: true);
         inventoryPanelUI?.HidePanel();
         questsPanelUI?.TogglePanel();
         EventSystem.current?.SetSelectedGameObject(null);
@@ -280,15 +298,16 @@ public class RacingSkillUI : MonoBehaviour
         if (!questsPanelUI)
             questsPanelUI = FindObjectOfType<RacingQuestsPanelUI>(true);
 
-        DismissSkillDetailForPanelSwitch();
+        HideSkillDetailFromHover(force: true);
         questsPanelUI?.HidePanel();
         inventoryPanelUI?.TogglePanel();
         EventSystem.current?.SetSelectedGameObject(null);
     }
 
-    private void DismissSkillDetailForPanelSwitch()
+    private void HideSkillDetailFromHover(bool force)
     {
-        selectedEntry = null;
+        if (!force && _tutorialDetailPinned) return;
+        hoveredEntry = null;
         detailPanel?.HideInfo();
     }
 
@@ -470,21 +489,19 @@ public class RacingSkillUI : MonoBehaviour
 
     private void HandleSkillAvailabilityChanged()
     {
-        SkillDefinition previouslySelected = selectedEntry != null ? selectedEntry.GetDefinition() : null;
         AttemptBuild();
         RefreshAll();
-        if (!TryRestoreSelectionAfterRebuild(previouslySelected))
+        UpdateSkillHoverFromPointer();
+        if (hoveredEntry == null)
             AutoOpenFirstIfNeeded();
     }
 
     private void HandleSkillRevealed(SkillDefinition def)
     {
-        SkillDefinition previouslySelected = selectedEntry != null ? selectedEntry.GetDefinition() : null;
-
-        // Rebuild to include newly revealed skill(s)
         AttemptBuild();
         RefreshAll();
-        if (!TryRestoreSelectionAfterRebuild(previouslySelected))
+        UpdateSkillHoverFromPointer();
+        if (hoveredEntry == null)
             AutoOpenFirstIfNeeded();
     }
 
@@ -497,19 +514,21 @@ public class RacingSkillUI : MonoBehaviour
     {
         HelpPatronProgress.HandleDialogueSequenceCompleted(seq);
         SyncHelpPatronButtons();
+        if (_tutorialDetailPinned)
+            SetTutorialDetailPinned(false);
     }
 
     private void HandleQuestUnlocked(RacingQuestType _)
     {
-        SkillDefinition previouslySelected = selectedEntry != null ? selectedEntry.GetDefinition() : null;
         AttemptBuild();
         RefreshAll();
-        TryRestoreSelectionAfterRebuild(previouslySelected);
+        UpdateSkillHoverFromPointer();
     }
 
     private void AttemptBuild()
     {
         buildSucceeded = false;
+        hoveredEntry = null;
         ClearChildren();
         entries.Clear();
         if (!entryPrefab || !mgr || mgr.AllSkills == null || mgr.AllSkills.Count == 0)
@@ -534,7 +553,9 @@ public class RacingSkillUI : MonoBehaviour
                     rt.anchoredPosition = def.uiPosition;
             }
             inst.Bind(def, mgr);
-            inst.Selected += OnEntrySelected;
+            inst.Hovered += _ => OnEntryHovered(inst);
+            inst.Unhovered += _ => OnEntryUnhovered(inst);
+            inst.Clicked += _ => OnEntryClicked(inst);
             entries.Add(inst);
         }
 
@@ -552,12 +573,36 @@ public class RacingSkillUI : MonoBehaviour
         if (t != null) Destroy(t.gameObject);
     }
 
-    private void OnEntrySelected(SkillDefinition def)
+    private void OnEntryHovered(RacingSkillUIEntry entry)
+    {
+        if (entry == null) return;
+        hoveredEntry = entry;
+        if (ShouldFreezeSkillDetail()) return;
+        ShowEntryDetail(entry);
+    }
+
+    private void OnEntryUnhovered(RacingSkillUIEntry entry)
+    {
+        if (hoveredEntry != entry) return;
+        hoveredEntry = null;
+        if (ShouldFreezeSkillDetail()) return;
+        detailPanel?.HideInfo();
+    }
+
+    private void OnEntryClicked(RacingSkillUIEntry entry)
     {
         if (GameplayUIInputGuard.IsDialogueBlockingGameplayUi) return;
-        if (!def || !detailPanel) return;
-        selectedEntry = entries.Find(e => e.GetDefinition() == def);
-        ShowEntryDetail(selectedEntry);
+        if (TutorialUIHighlightCoach.BlocksSkillPurchase) return;
+        if (entry == null || !detailPanel) return;
+
+        var def = entry.GetDefinition();
+        if (def == null) return;
+
+        hoveredEntry = entry;
+        if (!ShouldFreezeSkillDetail())
+            ShowEntryDetail(entry);
+
+        detailPanel.TryPurchase(def);
     }
 
     /// <summary>
@@ -618,9 +663,80 @@ public class RacingSkillUI : MonoBehaviour
 
     private void DismissSkillDetailFromOutsideClick()
     {
-        selectedEntry = null;
+        if (_tutorialDetailPinned) return;
+        hoveredEntry = null;
         detailPanel.HideInfo();
         EventSystem.current?.SetSelectedGameObject(null);
+    }
+
+    private bool ShouldFreezeSkillDetail()
+    {
+        if (_tutorialDetailPinned) return true;
+        if (GameplayUIInputGuard.IsDialogueBlockingGameplayUi) return true;
+        if (IsPanelOpen(questsPanelUI) || IsPanelOpen(inventoryPanelUI)) return true;
+        return false;
+    }
+
+    private void UpdateSkillHoverFromPointer()
+    {
+        if (treeViewport != null && !treeViewport.gameObject.activeInHierarchy)
+            return;
+
+        if (IsPanelOpen(questsPanelUI) || IsPanelOpen(inventoryPanelUI))
+        {
+            if (hoveredEntry != null && !ShouldFreezeSkillDetail())
+                HideSkillDetailFromHover(force: false);
+            return;
+        }
+
+        RacingSkillUIEntry under = FindSkillEntryUnderPointer(GetUiPointerScreenPosition());
+        if (under == hoveredEntry) return;
+
+        if (under != null)
+            under.NotifyHovered();
+        else if (hoveredEntry != null)
+            OnEntryUnhovered(hoveredEntry);
+    }
+
+    private void ApplyHoverDetailVisibility()
+    {
+        if (ShouldFreezeSkillDetail()) return;
+        if (hoveredEntry != null)
+            ShowEntryDetail(hoveredEntry);
+        else
+            detailPanel?.HideInfo();
+    }
+
+    private Vector2 GetUiPointerScreenPosition()
+    {
+        if (!Cursor.visible && CoreVirtualCursor.TryGetTrackedScreenPosition(out Vector2 tracked))
+            return tracked;
+        return Input.mousePosition;
+    }
+
+    private RacingSkillUIEntry FindSkillEntryUnderPointer(Vector2 screenPos)
+    {
+        var es = EventSystem.current;
+        if (es == null || entries.Count == 0) return null;
+
+        var ped = new PointerEventData(es) { position = screenPos };
+        _hoverRaycastResults.Clear();
+        es.RaycastAll(ped, _hoverRaycastResults);
+
+        for (int i = 0; i < _hoverRaycastResults.Count; i++)
+        {
+            GameObject go = _hoverRaycastResults[i].gameObject;
+            if (go == null) continue;
+            var entry = go.GetComponentInParent<RacingSkillUIEntry>();
+            if (entry == null) continue;
+            for (int e = 0; e < entries.Count; e++)
+            {
+                if (entries[e] == entry)
+                    return entry;
+            }
+        }
+
+        return null;
     }
 
     private bool IsRaycastHitSkillNode(Transform hitT)
@@ -695,6 +811,13 @@ public class RacingSkillUI : MonoBehaviour
         }
     }
 
+    public void ShowEntryForTutorial(RacingSkillUIEntry entry)
+    {
+        if (entry == null) return;
+        hoveredEntry = entry;
+        ShowEntryDetail(entry);
+    }
+
     private void ShowEntryDetail(RacingSkillUIEntry entry)
     {
         if (!entry || !detailPanel) return;
@@ -703,9 +826,13 @@ public class RacingSkillUI : MonoBehaviour
         detailPanel.OnHidden += HandleDetailHidden;
     }
 
-    private void HandleDetailHidden() => selectedEntry = null;
+    private void HandleDetailHidden()
+    {
+        if (!_tutorialDetailPinned)
+            hoveredEntry = null;
+    }
 
-    private void ClearSelection() => selectedEntry = null;
+    private void ClearHover() => hoveredEntry = null;
 
     private void RefreshAll()
     {
@@ -741,34 +868,13 @@ public class RacingSkillUI : MonoBehaviour
         if (autoOpenFirstSkill && entries.Count > 0)
         {
             detailPanel.Show(entries[0].GetDefinition());
-            selectedEntry = entries[0];
+            hoveredEntry = entries[0];
         }
-        else
+        else if (!_tutorialDetailPinned)
         {
-            selectedEntry = null;
+            hoveredEntry = null;
             detailPanel.HideInfo();
         }
-    }
-
-    private bool TryRestoreSelectionAfterRebuild(SkillDefinition previousDef)
-    {
-        if (detailPanel == null || previousDef == null || entries == null || entries.Count == 0)
-            return false;
-
-        for (int i = 0; i < entries.Count; i++)
-        {
-            var e = entries[i];
-            if (e == null) continue;
-            var d = e.GetDefinition();
-            if (d == previousDef || (d != null && d.type == previousDef.type))
-            {
-                selectedEntry = e;
-                ShowEntryDetail(e);
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /// <summary>Overlay = null; Camera mode must pass world camera or screen rects read wrong.</summary>

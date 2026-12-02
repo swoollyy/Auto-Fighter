@@ -15,9 +15,9 @@ RenderSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 9
   m_Fog: 1
-  m_FogColor: {r: 0.5, g: 0.5, b: 0.5, a: 1}
+  m_FogColor: {r: 0.18867922, g: 0.18867922, b: 0.18867922, a: 1}
   m_FogMode: 3
-  m_FogDensity: 0.015
+  m_FogDensity: 0.03
   m_LinearFogStart: 0
   m_LinearFogEnd: 300
   m_AmbientSkyColor: {r: 1, g: 1, b: 1, a: 1}
@@ -477,7 +477,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: Coin Compadre
+  m_text: Grapple Hook
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
   m_sharedMaterial: {fileID: -3348541913059545965, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
@@ -2212,7 +2212,7 @@ RectTransform:
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
   m_AnchoredPosition: {x: 0, y: 194.27}
-  m_SizeDelta: {x: 200, y: 50}
+  m_SizeDelta: {x: 350, y: 50}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!114 &172159853
 MonoBehaviour:
@@ -2643,7 +2643,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: Collect coins to unlock a friend that does it for you...
+  m_text: Collect coins to unlock a grapple hook...
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
   m_sharedMaterial: {fileID: -3348541913059545965, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
@@ -3182,6 +3182,22 @@ MonoBehaviour:
   speedometerUseKmh: 0
   runCoinsLiveText: {fileID: 1431915342}
   runSprocketsLiveText: {fileID: 1356558664}
+  runCoinsGainPopupText: {fileID: 0}
+  coinTickerMinDuration: 0.18
+  coinTickerMaxDuration: 0.7
+  coinTickerSecondsPerCoin: 0.05
+  coinGainPopupOffset: {x: 0, y: -22}
+  coinGainPopupColor: {r: 1, g: 0.9, b: 0.35, a: 1}
+  coinGainPopupHold: 0.2
+  coinGainPopupFade: 0.45
+  coinGainPopupPopDuration: 0.12
+  coinCounterPopScale: 1.18
+  coinCounterPopUp: 0.08
+  coinCounterPopDown: 0.16
+  runEndLineStagger: 0.18
+  runEndLinePopScale: 1.22
+  runEndLinePopUp: 0.1
+  runEndLinePopDown: 0.14
   runCompleteRoot: {fileID: 1226099134}
   runCompleteTitle: {fileID: 172159853}
   runDistanceText: {fileID: 1255519597}
@@ -3296,10 +3312,10 @@ MonoBehaviour:
   questsPanelUI: {fileID: 296887626}
   inventoryPanelUI: {fileID: 860326047}
   autoOpenFirstSkill: 0
-  verboseDebug: 1
+  verboseDebug: 0
   forceDeferredBuild: 1
   enableLegacyPanelToggleRaycastFallback: 0
-  dismissDetailOnOutsideClick: 1
+  dismissDetailOnOutsideClick: 0
   enableGamepadPanZoom: 1
   gamepadPanAxisX: RightStickX
   gamepadPanAxisY: RightStickY
@@ -3321,15 +3337,83 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 08dd49d9bfbac0b43959749d62e01618, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  buttonHoverClip: {fileID: 8300000, guid: d0b88255d4a8e344396108b41c43161a, type: 3}
-  buttonSelectClip: {fileID: 8300000, guid: 014d713ab7a71724b8984c825fd86400, type: 3}
-  buttonDeselectClip: {fileID: 8300000, guid: 6261384e878a5814482a54eae0809d5f, type: 3}
-  purchaseSkillClip: {fileID: 8300000, guid: e7d54e7c2bbf377458b28a718a55b3b7, type: 3}
-  purchaseCurrencyClip: {fileID: 8300000, guid: 181c26fe2fa9f3b41b36a1b497a824e3, type: 3}
-  hoverVolume: 0.484
-  selectVolume: 0.491
-  purchaseVolume: 0.491
-  currencyVolume: 0.491
+  hoverEvent:
+    Guid:
+      Data1: 477738655
+      Data2: 1260027731
+      Data3: -9181541
+      Data4: -1693778958
+    Path: event:/Button Hover
+  purchaseEvent:
+    Guid:
+      Data1: -724083334
+      Data2: 1269208141
+      Data3: -1137304669
+      Data4: 353770484
+    Path: event:/Skill Purchased
+  unableToPurchaseEvent:
+    Guid:
+      Data1: 1986045400
+      Data2: 1192792324
+      Data3: -1868625020
+      Data4: 323071663
+    Path: event:/Can't Afford
+  coinCollectEvent:
+    Guid:
+      Data1: -1159282450
+      Data2: 1198146990
+      Data3: -1478052197
+      Data4: -136854819
+    Path: event:/Coin Collect
+  coinDepositEvent:
+    Guid:
+      Data1: -2051682110
+      Data2: 1210381173
+      Data3: 1679387021
+      Data4: 712689434
+    Path: event:/Coin Deposit
+  runCompleteCoinEvent:
+    Guid:
+      Data1: 1049632529
+      Data2: 1082386333
+      Data3: -1630055279
+      Data4: 179918460
+    Path: event:/Run Deposit
+  gooStartEvent:
+    Guid:
+      Data1: -1051136806
+      Data2: 1289884370
+      Data3: 920233887
+      Data4: -1109872013
+    Path: event:/Goo Start
+  gooPersistEvent:
+    Guid:
+      Data1: 355616648
+      Data2: 1285654726
+      Data3: 1509197963
+      Data4: 600963174
+    Path: event:/Goo Persist
+  gooFinishEvent:
+    Guid:
+      Data1: -777578051
+      Data2: 1280230703
+      Data3: -558795100
+      Data4: -2055543672
+    Path: event:/Goo End
+  voidPersistEvent:
+    Guid:
+      Data1: 0
+      Data2: 0
+      Data3: 0
+      Data4: 0
+    Path: 
+  outOfFuelEvent:
+    Guid:
+      Data1: 681996138
+      Data2: 1164519711
+      Data3: -2000838725
+      Data4: 1319179126
+    Path: event:/Out Of Fuel
 --- !u!114 &277147487
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -4119,7 +4203,7 @@ AudioSource:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 305780350}
-  m_Enabled: 1
+  m_Enabled: 0
   serializedVersion: 4
   OutputAudioMixerGroup: {fileID: 0}
   m_audioClip: {fileID: 8300000, guid: 661a69b156089bd4fba461baaa1ecf47, type: 3}
@@ -6722,6 +6806,10 @@ MonoBehaviour:
   target: {fileID: 0}
   offset: {x: 0, y: 1.5, z: -4.05}
   cameraPitch: 13.1
+  voidWallClearance: 0.35
+  voidWallMinBack: 2.2
+  voidWallCloseDrop: 1.921
+  voidWallPoseSmooth: 0.9
   cam: {fileID: 661794728}
   defaultFOV: 45
   overrideDefaultFOVFromCamera: 1
@@ -6736,7 +6824,7 @@ MonoBehaviour:
   fovSpeedMin: 2
   fovSpeedMax: 32
   fovAtMinSpeed: 24
-  fovAtMaxSpeed: 80
+  fovAtMaxSpeed: 50
   speedFovSmooth: 3.25
   positionFollowSpeed: 3.9
   rotationFollowSpeed: 7.5
@@ -6749,9 +6837,9 @@ MonoBehaviour:
   turnLagTightenFull: 1
   turnLagSharpnessRampIn: 1
   turnLagSharpnessRampOut: 1
-  driftTremorStrength: 0.18
-  driftTremorFrequency: 69
-  driftTremorResponse: 16
+  driftTremorStrength: 0.15
+  driftTremorFrequency: 39
+  driftTremorResponse: 12
   driftZoomInDeltaFOV: 25
   driftFovRampIn: 1.4
   driftFovRampOut: 1.78
@@ -6760,12 +6848,45 @@ MonoBehaviour:
   trickCameraBlendOutSpeed: 3.5
   trickReleaseCatchupLag: 0.1
   trickReleaseLagReturnSpeed: 0.1
+  enableAirJumpCamera: 1
+  airCamMinAirborneSeconds: 0.14
+  airCamFovKick: 0
+  airCamVertRef: 13
+  airCamBlendInSeconds: 0.22
+  airCamBlendOutSeconds: 0.2
+  airCamLandingShakeDuration: 0.52
+  airCamLandingShakeVibrato: 14
+  airCamLandingShakeRandomness: 0.4
+  airCamSpeedMin: 15
+  airCamSpeedMax: 24
+  airCamRiseYMin: 0.1
+  airCamRiseYMax: 0.6
+  airCamDropYMin: -0.64
+  airCamDropYMax: -2.3
+  airCamShakeStrengthMin: 0.16
+  airCamShakeStrengthMax: 0.66
+  softCrashHopShakeStrength: 0.45
+  softCrashHopShakeDuration: 0.2
+  softCrashHopShakeVibrato: 14
+  softCrashHopShakeRandomness: 70
+  airCamLandingPunchYMin: -0.28
+  airCamLandingPunchYMax: -0.72
+  airCamLandingPunchInSeconds: 0.055
+  airCamLandingPunchOutSeconds: 0.28
+  airSoftLockStrength: 0.325
+  airSoftLockSmoothSeconds: 0.32
+  airSoftLockMinAirborneSeconds: 0.12
+  impactFramesMaxSeconds: 0
   offCenterLagStart: 0.45
   offCenterLagFull: 1.1
   offCenterLagSharpness: 4
   boostVFXObject: {fileID: 115066103}
   boostVfxLingerSeconds: 1
-  boostZoomOutDeltaFOV: 30
+  boostZoomOutDeltaFOV: 15
+  maxSpeedFovDegrees: 9
+  maxSpeedFovRampSeconds: 7
+  maxSpeedLinesOn: 0.976
+  maxSpeedLinesOff: 0.904
   boostFovRampIn: 0.12
   boostFovRampOut: 2.6
   boostFovOffsetSpeedFalloff: 0.85
@@ -6789,19 +6910,22 @@ MonoBehaviour:
   driftLineEmissionAtZeroCharge: 10
   driftLineEmissionAtFullCharge: 28
   driftVfxLingerSeconds: 0.08
+  grapplePullDropY: 0.7
+  grapplePullDropInSeconds: 0.1
+  grapplePullDropOutSeconds: 0.34
   enableZRoll: 1
   invertZRoll: 0
-  zRollScale: 0.24
+  zRollScale: 0.29
   zRollYawRateDivisor: 86
   driftInfluence: 3
   maxRollDegrees: 2
   driftRollMultiplier: 12
-  maxDriftRollDegrees: 10
+  maxDriftRollDegrees: 12
   driftTiltChangeSpeed: 5
   driftTiltNeutralSpeed: 0.79
   driftTiltCrossfadeSpeedMult: 0.35
-  driftTiltReleaseSpeed: 1.6
-  driftTiltRollReleaseSmooth: 3.3
+  driftTiltReleaseSpeed: 1.85
+  driftTiltRollReleaseSmooth: 3.81
   rollSmoothing: 3
   lateralVelocityNormalization: 4
 --- !u!114 &661794731
@@ -6879,7 +7003,7 @@ MonoBehaviour:
   skipParticleRenderers: 1
   skipCoinPickups: 1
   maxHits: 48
-  drawDebugRays: 1
+  drawDebugRays: 0
 --- !u!114 &661794733
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -8180,6 +8304,7 @@ MonoBehaviour:
   roadMaterial: {fileID: 2100000, guid: 99e3eb38076101f41ad5d0f37f41add5, type: 2}
   uvTiling: 0.1
   meshFromSegmentJunctions: 1
+  roadMeshChunkMeters: 40
   useSmoothing: 1
   smoothingSubdivisionsPerSegment: 6
   preventSelfIntersections: 1
@@ -8372,7 +8497,7 @@ MonoBehaviour:
   useSmoothing: 1
   smoothingSubdivisionsPerSegment: 6
   updateInterval: 0.2
-  verboseDebug: 1
+  verboseDebug: 0
   showWeightsGizmo: 0
   gizmoSamples: 50
 --- !u!114 &796779774
@@ -8460,8 +8585,10 @@ MonoBehaviour:
   despawnBehindDistance: 20
   distanceJitter: 4.1
   spawnChanceByProgress: {x: 0.18, y: 0.45}
+  sideShooterMaxGapMeters: 170
   lateralFraction: 0.969
   edgeInnerMargin: 0.5
+  treeSpawnScale: 0.7
   stabilizeRigidbodiesOnSpawn: 1
   spawnKinematicDuration: 2
   disableGravityWhileKinematic: 1
@@ -8471,7 +8598,7 @@ MonoBehaviour:
   raycastStartHeight: 50
   raycastDownDistance: 80
   updateInterval: 0.1
-  verboseDebug: 1
+  verboseDebug: 0
 --- !u!114 &796779775
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -8512,8 +8639,8 @@ MonoBehaviour:
   trackGenerator: {fileID: 796779767}
   playerTransform: {fileID: 0}
   fuelPrefab: {fileID: 4645873251185170008, guid: 403c3ff804b0c8c439a0b011150f59cd, type: 3}
-  pickupSpacing: 12
-  maxActivePickups: 5
+  pickupSpacing: 80
+  maxActivePickups: 2
   minSpawnDistanceAhead: 70
   maxSpawnDistanceAhead: 150
   despawnBehindDistance: 25
@@ -8792,6 +8919,7 @@ MonoBehaviour:
     impactKnockbackForce: 12
     impactLift: 3
     impactTorque: 6
+    softCrashShoveSpeed: 16
     bullRushImpactMultiplier: 1.5
     despawnAfterHit: 1
     despawnDelay: 0.3
@@ -8859,7 +8987,7 @@ MonoBehaviour:
     passiveIdleBugDirectionChangeInterval: 6
     passiveIdleBugLateralRadius: 2.2
     passiveIdleBugForwardRadius: 1.3
-    scaredDetectionRadius: 2.4
+    scaredDetectionRadius: 3
     scaredBaseFleeSpeed: 2
     scaredMaxFleeSpeed: 5.02
     scaredSpeedBuildupRate: 1.5
@@ -8875,11 +9003,11 @@ MonoBehaviour:
     scaredIdleBugLateralRadius: 10
     scaredIdleBugForwardRadius: 10
     scaredFleeFromAggressive: 1
-    scaredAggressiveDetectRadius: 3.1
-    scaredAggressiveLoseFearDistance: 7.95
+    scaredAggressiveDetectRadius: 3.875
+    scaredAggressiveLoseFearDistance: 9.9375
     scaredAggressiveFleeSpeedMultiplier: 1.46
     scaredFleeFromNpcTraffic: 1
-    scaredNpcTrafficDetectRadius: 2.1
+    scaredNpcTrafficDetectRadius: 2.625
     scaredHuntPassiveCreatures: 1
     scaredHuntPassiveRadius: 5.1
     scaredPassiveHuntLoseDistance: 13.6
@@ -8922,6 +9050,7 @@ MonoBehaviour:
     impactKnockbackForce: 12
     impactLift: 3
     impactTorque: 6
+    softCrashShoveSpeed: 16
     bullRushImpactMultiplier: 1.5
     despawnAfterHit: 1
     despawnDelay: 0.3
@@ -9052,6 +9181,7 @@ MonoBehaviour:
     impactKnockbackForce: 12
     impactLift: 3
     impactTorque: 6
+    softCrashShoveSpeed: 16
     bullRushImpactMultiplier: 1.14
     despawnAfterHit: 0
     despawnDelay: 0.7
@@ -9130,7 +9260,7 @@ MonoBehaviour:
   environmentTypes:
   - id: Tree
     prefab: {fileID: 1017487939514071282, guid: 06918e1f8e9dfb944a50a17a37a0e762, type: 3}
-    baseWeight: 3
+    baseWeight: 1
     extraGroundPadding: 0
     extraLateralPadding: 0
     alignToGroundNormal: 0
@@ -9156,25 +9286,25 @@ MonoBehaviour:
   useSmoothing: 1
   smoothingSubdivisionsPerSegment: 6
   spacing: 8
-  maxActive: 200
-  lateralsPerSide: 3
+  maxActive: 50
+  lateralsPerSide: 2
   minSeparationMeters: 3.2
   offsetFromRoadEdge: 1
-  targetCount: 200
-  maxAttemptsPerSlot: 4
+  targetCount: 50
+  maxAttemptsPerSlot: 2
   fillEmptyGaps: 0
   streamSpawnDuringRun: 1
-  updateInterval: 0.45
-  maxSpawnDistanceAhead: 160
-  maxSpawnDistanceBehind: 10
-  despawnBehindDistance: 80
-  maxSpawnsPerUpdate: 10
-  preloadAheadMeters: 160
+  updateInterval: 0.6
+  maxSpawnDistanceAhead: 80
+  maxSpawnDistanceBehind: 5
+  despawnBehindDistance: 5
+  maxSpawnsPerUpdate: 13
+  preloadAheadMeters: 80
   preloadSpawnsPerFrame: 28
   minDistanceFromRoad: 1
-  maxDistanceFromCenterline: 60
+  maxDistanceFromCenterline: 30
   sideBias: 1
-  placementAttempts: 4
+  placementAttempts: 2
   autoGroundUsingBounds: 1
   maxSnapDownDistance: 80
   forceKinematicRigidbodies: 1
@@ -9208,10 +9338,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   roadClearPaddingMeters: 0
-  maskResolution: 2048
+  maskResolution: 1024
   metersPerTexel: 0.35
-  debugLogBounds: 1
-  detailDrawDistance: 220
+  debugLogBounds: 0
+  detailDrawDistance: 80
 --- !u!114 &796779783
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -9332,6 +9462,8 @@ MonoBehaviour:
   uiManager: {fileID: 277147483}
   runStartIntro: {fileID: 804777581}
   distanceSystem: {fileID: 796779772}
+  voidWall: {fileID: 0}
+  voidParticlePrefab: {fileID: 3702301988131926322, guid: 526de4cb35ba8fa44887e4ef5f872bbb, type: 3}
   trackCoinSpawner: {fileID: 796779773}
   trackObstacleSpawner: {fileID: 796779774}
   crossObstacleDirector: {fileID: 1466983249}
@@ -9364,9 +9496,12 @@ MonoBehaviour:
   crashShakeStrength: 0.06
   crashShakeVibrato: 10
   crashShakeRandomness: 90
-  crashSlowMoScale: 0.492
-  crashSlowMoHold: 0.91
-  crashSlowMoEaseOut: 0.96
+  crashSlowMoScaleLight: 0.78
+  crashSlowMoScale: 0.32
+  crashSlowMoHoldLight: 0.06
+  crashSlowMoHold: 0.26
+  crashSlowMoEaseOutLight: 0.07
+  crashSlowMoEaseOut: 0.16
   crashSlowMoCurve:
     serializedVersion: 2
     m_Curve:
@@ -9418,16 +9553,17 @@ MonoBehaviour:
   closeCallZoomDuration: 0.05
   closeCallClip: {fileID: 8300000, guid: 384c765ebdc60d54c94210079f976a1d, type: 3}
   closeCallVolume: 0.376
-  runCompleteCoinClip: {fileID: 8300000, guid: 7284a8bf3288ca74f8b3bf4c3b5c4f39, type: 3}
-  runCompleteCoinVolume: 0.24
-  depositCoinsClip: {fileID: 8300000, guid: d3fbeb90926ad1a4fb8f91aedf0b2c26, type: 3}
-  depositCoinsVolume: 0.16
   runEndSettleDelay: 0.5
-  freezeAfterRunCompleteDelayRealtime: 0.5
   deathStopShakeMult: 0.82
   deathStopSlowMoSeverity: 0.8
+  deathExplosionUpSpeed: 6.5
+  deathExplosionPlanarSpeed: 5
+  deathExplosionTumbleSpeed: 2.4
+  deathExplosionYawSpin: 1.6
+  deathExplosionDirectionJitter: 0.35
   lethalCrashSlowMoHoldMultiplier: 2.25
   postLoadingIrisOpenSeconds: 1.15
+  inGameAudioFadeInSeconds: 0.9
   trial1CompleteStoryFlag: trial1_complete
   loadingMusicWhitelist:
   - {fileID: 305780352}
@@ -9488,8 +9624,6 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   popupHeight: 0.5
-  sfxMinDistance: 5
-  sfxMaxDistance: 40
   coinTypeSettings:
   - coinType: 0
     coinData: {fileID: 11400000, guid: fc7aa771117d7db48854705c78db1c28, type: 2}
@@ -9512,14 +9646,14 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   tuning:
-    forcefieldNoHpDeathRunsRequired: 5
+    forcefieldCrashesRequired: 5
     turretMashCompletionsRequired: 15
     coinFriendCoinsCollectedRequired: 50
   defaultUnlockedItemSlots: 1
   maxItemSlots: 5
   testAutoCompleteForcefieldQuest: 0
   testAutoCompleteTurretQuest: 0
-  testAutoCompleteCoinFriendQuest: 0
+  testAutoCompleteGrappleQuest: 0
   equippedItems: 
   unlockedItemOrder: 
 --- !u!114 &804777579
@@ -9552,6 +9686,14 @@ MonoBehaviour:
   boostPulse: 0
   boostIntensityAdd: 0.673
   boostEaseOutSpeed: 4
+  voidIntensityAdd: 0.3325
+  voidNoiseAdd: 0.4025
+  voidJitterAdd: 0.28
+  voidChromaticAdd: 0.16
+  voidMaxIntensity: 0.88
+  voidMaxNoise: 1.05
+  voidStaticStart: 0.16
+  voidProximitySmooth: 4.2
   timeScale: 0.05
   crashVisualSeverityFloor: 0.6
   crashIntensityAdd: 2.38
@@ -9567,7 +9709,11 @@ MonoBehaviour:
   crashColorFlipEaseOutSpeed: 1.1
   deathExplosionColorFlipEaseOutSpeed: 0.28
   deathExplosionColorFlipHoldSeconds: 0.4
-  outOfFuelFlareSeverity: 0.5
+  outOfFuelStaticIntensity: 0.4
+  outOfFuelMaxIntensity: 0.75
+  outOfFuelStaticNoise: 0.55
+  outOfFuelMaxNoise: 0.82
+  outOfFuelFlareSeverity: 0.175
   outOfFuelFlareHoldSeconds: 1.5
   outOfFuelFlareEaseOutSpeed: 0.35
 --- !u!114 &804777580
@@ -9814,13 +9960,13 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   autoFindVolume: 1
   volume: {fileID: 828558044}
-  lensIntensity: -40
+  lensIntensity: -0.4
   lensScale: 0.85
   lensCenterX: 0
   lensCenterY: 0
   bloomIntensity: 2
   chromaticIntensity: 1
-  wobbleCenter: 1
+  wobbleCenter: 0
   wobbleAmplitude: 0.112
   wobbleFrequency: 12
   fadeIn: 0.08
@@ -9874,7 +10020,13 @@ MonoBehaviour:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  voidNearPostExposure: -5
+  dofGaussianStartRest: 30
+  dofGaussianStartBoost: 10
+  dofStartFadeSeconds: 0.5
+  dofHoldAfterBoost: 0.35
   resetOnDisable: 1
+  debugVolumeLensIntensity: 0
 --- !u!114 &828558044
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -10578,7 +10730,7 @@ MonoBehaviour:
     equippedBadge: {fileID: 0}
   forcefieldIcon: {fileID: 0}
   turretIcon: {fileID: 0}
-  coinFriendIcon: {fileID: 0}
+  grappleHookIcon: {fileID: 0}
   activeSlots:
   - button: {fileID: 977921205}
     iconImage: {fileID: 0}
@@ -11093,7 +11245,7 @@ Light:
   serializedVersion: 10
   m_Type: 1
   m_Shape: 0
-  m_Color: {r: 0.9755594, g: 0.6933962, b: 1, a: 1}
+  m_Color: {r: 0.509434, g: 0.509434, b: 0.509434, a: 1}
   m_Intensity: 8
   m_Range: 10
   m_SpotAngle: 30
@@ -11152,13 +11304,13 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 863897852}
   serializedVersion: 2
-  m_LocalRotation: {x: 0.13710628, y: 0.6477241, z: -0.12004859, w: 0.73975915}
+  m_LocalRotation: {x: 0.7071068, y: 0, z: 0, w: 0.7071068}
   m_LocalPosition: {x: 0, y: 3, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 21, y: 82.41, z: 0}
+  m_LocalEulerAnglesHint: {x: 90, y: 0, z: 0}
 --- !u!114 &863897855
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -12359,7 +12511,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: <b><color=#26FF4D>Reward:</b></color> Coin Compadre
+  m_text: <b><color=#26FF4D>Reward:</b></color> Grapple Hook
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
   m_sharedMaterial: {fileID: -3348541913059545965, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
@@ -17053,7 +17205,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!114 &1428109224
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -17140,7 +17292,7 @@ MonoBehaviour:
   - {fileID: 11400000, guid: a7c3e91f2b4d4e8a9f1c6d0e5b8a2c47, type: 2}
   skillUI: {fileID: 277147485}
   gameCanvasRoot: {fileID: 863292878}
-  verboseDebug: 1
+  verboseDebug: 0
   overlaySiblingIndex: 999
 --- !u!1 &1431105084
 GameObject:
@@ -22883,6 +23035,7 @@ MonoBehaviour:
   - {fileID: 11400000, guid: 992e988468f4cb7468831afb078cc364, type: 2}
   - {fileID: 11400000, guid: 1341f63d73a066c4ea70815a8f938d1d, type: 2}
   - {fileID: 11400000, guid: e8d39c53d8876cc44b53a937b575f246, type: 2}
+  - {fileID: 11400000, guid: a7c3e91b4d2f48e6b1c0d5e8f4a29b17, type: 2}
   skillsEnabled: 1
   revealAllSkillsAtStart: 0
   playerCurrency: 2147483647
@@ -23494,6 +23647,26 @@ PrefabInstance:
     - target: {fileID: 6681805322411530130, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
       propertyPath: m_LocalEulerAnglesHint.z
       value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 6969263915333490894, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
+      propertyPath: ShapeModule.radius.value
+      value: 12.39
+      objectReference: {fileID: 0}
+    - target: {fileID: 6969263915333490894, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
+      propertyPath: InitialModule.startColor.maxColor.a
+      value: 0.23529412
+      objectReference: {fileID: 0}
+    - target: {fileID: 6969263915333490894, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
+      propertyPath: InitialModule.startColor.maxColor.b
+      value: 0.8018868
+      objectReference: {fileID: 0}
+    - target: {fileID: 6969263915333490894, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
+      propertyPath: InitialModule.startColor.maxColor.g
+      value: 0.8018868
+      objectReference: {fileID: 0}
+    - target: {fileID: 6969263915333490894, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
+      propertyPath: InitialModule.startColor.maxColor.r
+      value: 0.8018868
       objectReference: {fileID: 0}
     - target: {fileID: 9010612230153175561, guid: 086ac5e5c4cf8304980831ad000488e7, type: 3}
       propertyPath: m_Name
@@ -25008,7 +25181,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 164673377558727779, guid: 8f03e49044205f747964cfb7d9c210fb, type: 3}
       propertyPath: m_IsActive
-      value: 1
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 3851659522157450173, guid: 8f03e49044205f747964cfb7d9c210fb, type: 3}
       propertyPath: m_Pivot.x

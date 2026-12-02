@@ -35,7 +35,8 @@ public sealed class RacingRunInventoryPanelUI : MonoBehaviour
     [SerializeField] private InventoryItemButtonBinding[] inventoryItemButtons;
     [SerializeField] private Sprite forcefieldIcon;
     [SerializeField] private Sprite turretIcon;
-    [SerializeField] private Sprite coinFriendIcon;
+    [UnityEngine.Serialization.FormerlySerializedAs("coinFriendIcon")]
+    [SerializeField] private Sprite grappleHookIcon;
 
     [Header("Active Slots")]
     [SerializeField] private ActiveSlotBinding[] activeSlots;
@@ -418,7 +419,8 @@ public sealed class RacingRunInventoryPanelUI : MonoBehaviour
         {
             case RacingQuestRunItem.Forcefield: return "Forcefield";
             case RacingQuestRunItem.Turret: return "Turret";
-            default: return "Collection Friend";
+            case RacingQuestRunItem.GrappleHook: return "Grapple Hook";
+            default: return "Item";
         }
     }
 
@@ -428,7 +430,7 @@ public sealed class RacingRunInventoryPanelUI : MonoBehaviour
         {
             case RacingQuestRunItem.Forcefield: return forcefieldIcon;
             case RacingQuestRunItem.Turret: return turretIcon;
-            case RacingQuestRunItem.CoinFriend: return coinFriendIcon;
+            case RacingQuestRunItem.GrappleHook: return grappleHookIcon;
             default: return null;
         }
     }

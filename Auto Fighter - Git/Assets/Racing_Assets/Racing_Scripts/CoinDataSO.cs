@@ -1,4 +1,5 @@
 using UnityEngine;
+using FMODUnity;
 
 /// <summary>
 /// ScriptableObject defining all properties for a specific coin type.
@@ -69,8 +70,8 @@ public class CoinDataSO : ScriptableObject
     public float popupRiseDistance = 1.5f;
 
     [Header("Audio")]
-    [Tooltip("Sound clips to play when collected (randomly selected).")]
-    public AudioClip[] collectSounds;
+    [Tooltip("Optional FMOD collect event for this coin type. If empty, the shared collect event on RacingUISoundManager is used.")]
+    public EventReference collectEvent;
 
     [Tooltip("Volume for collect sound.")]
     [Range(0f, 1f)]

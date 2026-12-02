@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -7,21 +7,21 @@ using UnityEngine.Rendering.Universal;
 public sealed class ForcefieldPostFXController : MonoBehaviour
 {
     private const float BloomHardMax = 800f;
-
+    
     [SerializeField, Tooltip("Try to find any PostProcessVolume in the scene if none assigned.")]
     private bool autoFindVolume = true;
 
     [Header("Setup (URP Volume)")]
     [SerializeField] private Volume volume;
 
-    [Header("Lens Distortion (PPSv2 Funky)")]
-    [SerializeField, Tooltip("[-100..100] (negative bulges outward, positive pin-cushions)")]
-    [Range(-100f, 100f)] private float lensIntensity = -40f;
-    [SerializeField, Tooltip("[0..1] – lower values = more zoomed-in distortion area")]
+    [Header("Lens Distortion")]
+    [SerializeField, Tooltip("Same units as the Volume lens intensity, -1..1. Negative bulges outward (edges stretch, center stays put).")]
+    [Range(-1f, 1f)] private float lensIntensity = -0.4f;
+    [SerializeField, Tooltip("1 = no extra zoom. Slightly under 1 zooms in around screen center to hide the black fringe strong barrel distortion leaves at the edges.")]
     [Range(0.01f, 1f)] private float lensScale = 0.85f;
-    [SerializeField, Tooltip("[-1..1] normalized lens center X")]
+    [SerializeField, Tooltip("Offset from the middle of the screen. 0 = centered. URP itself wants 0.5; this offset is converted on apply.")]
     [Range(-1f, 1f)] private float lensCenterX = 0f;
-    [SerializeField, Tooltip("[-1..1] normalized lens center Y")]
+    [SerializeField, Tooltip("Offset from the middle of the screen. 0 = centered. URP itself wants 0.5; this offset is converted on apply.")]
     [Range(-1f, 1f)] private float lensCenterY = 0f;
 
     [Header("Bloom")]
@@ -31,7 +31,8 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float chromaticIntensity = 0.55f;
 
     [Header("Funky Wobble (optional)")]
-    [SerializeField] private bool wobbleCenter = true;
+    [SerializeField, Tooltip("Shifts the calm point of the lens around the screen. Leave off for a centered speed-pull.")]
+    private bool wobbleCenter = false;
     [SerializeField, Tooltip("Center wobble amplitude (normalized)")]
     [Range(0f, 0.5f)] private float wobbleAmplitude = 0.06f;
     [SerializeField, Tooltip("Center wobble frequency (Hz)")]
@@ -46,13 +47,32 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     [SerializeField] private AnimationCurve easeIn = AnimationCurve.EaseInOut(0, 0, 1, 1);
     [SerializeField] private AnimationCurve easeOut = AnimationCurve.EaseInOut(0, 1, 1, 0);
 
+    [Header("Void Wall Exposure")]
+    [Tooltip("Color Adjustments post exposure when the void wall is at its closest.")]
+    [SerializeField] private float voidNearPostExposure = -5f;
+
+    [Header("Speed Boost Depth Of Field")]
+    [Tooltip("Gaussian Start while no speed boost is playing.")]
+    [SerializeField, Min(0f)] private float dofGaussianStartRest = 30f;
+    [Tooltip("Gaussian Start while a speed boost is affecting the car.")]
+    [SerializeField, Min(0f)] private float dofGaussianStartBoost = 10f;
+    [Tooltip("Seconds to ease Gaussian Start between the rest and boost values.")]
+    [SerializeField, Min(0.05f)] private float dofStartFadeSeconds = 0.5f;
+    [Tooltip("Keep the boost depth of field up this long after the speed effect ends.")]
+    [SerializeField, Min(0f)] private float dofHoldAfterBoost = 0.35f;
+
     [Header("Cleanup")]
     [SerializeField] private bool resetOnDisable = true;
+
+    [Header("Debug (read only, play mode)")]
+    [SerializeField, Tooltip("Lens Distortion intensity the Volume ends the frame with.")]
+    private float debugVolumeLensIntensity;
 
     private ChromaticAberration _ca;
     private LensDistortion _ld;
     private Bloom _bloom;
     private ColorAdjustments _colorAdj;
+    private DepthOfField _dof;
 
     private float _baseBloom = 1.3f;
     private bool _cachedBaseBloom;
@@ -60,6 +80,18 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     private bool _cachedBaseSaturation;
     private float _baseHueShift;
     private bool _cachedBaseHueShift;
+    private float _basePostExposure = -1.07f;
+    private bool _cachedBasePostExposure;
+    /// <summary>Shared so the car copy and the scene Volume copy cannot reset each other.</summary>
+    private static float s_voidProximity01;
+
+    // Shared across the car and scene volume copies so they cannot fight over one profile.
+    private static bool s_speedDofWanted;
+    private static float s_speedDofPulseUntil;
+    private static float s_speedDofReleaseAt = -1f;
+    private static float s_speedDofBlend;
+    private static bool s_speedDofGaussian;
+    private static int s_speedDofFrame = -1;
 
     // Active stacking bursts. Each runs its own independent timeline; contributions are summed each frame.
     private sealed class FxBurst
@@ -96,6 +128,17 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
 
     private readonly List<FxBurst> _bursts = new List<FxBurst>(8);
     private float _wobbleClock;
+
+    /// <summary>Sustained lens from speed and boost flares. Same -1..1 units as the Volume intensity. Stacks with bursts.</summary>
+    private float _additiveLens;
+    private bool _appliedAdditiveLens;
+    private static float s_carLens;
+    private static bool s_carLensSet;
+    private bool _cachedLensBase;
+    private float _baseLensScale = 1f;
+    private Vector2 _baseLensCenter = new Vector2(0.5f, 0.5f);
+    private float _baseLensX = 1f;
+    private float _baseLensY = 1f;
 
     // Sustained finish-portal punch (bloom + saturation + hue). Holds at full until cleared/reset.
     private bool _portalHoldActive;
@@ -153,7 +196,7 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         _bursts.Add(new FxBurst
         {
             chroma = Mathf.Clamp01(chromaticIntensity),
-            lens = Mathf.Clamp(lensIntensity, -100f, 100f),
+            lens = Mathf.Clamp(lensIntensity, -1f, 1f),
             lensScale = lensScale,
             centerX = lensCenterX,
             centerY = lensCenterY,
@@ -183,7 +226,7 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         _bursts.Add(new FxBurst
         {
             chroma = Mathf.Clamp01(chromaIntensity),
-            lens = Mathf.Clamp(lensIntensityOverride, -100f, 100f),
+            lens = Mathf.Clamp(lensIntensityOverride, -1f, 1f),
             lensScale = lensScaleOverride > 0f ? Mathf.Clamp(lensScaleOverride, 0.01f, 1f) : lensScale,
             centerX = lensCenterX,
             centerY = lensCenterY,
@@ -235,6 +278,15 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         _portalFadeElapsed = 0f;
     }
 
+    /// <summary>
+    /// 0 = void at its follow distance (authored post exposure, -1.07), 1 = wall on the car (-5).
+    /// </summary>
+    public void SetVoidProximity01(float proximity01)
+    {
+        s_voidProximity01 = Mathf.Clamp01(proximity01);
+        ApplyVoidPostExposure();
+    }
+
     public void ClearPortalDriveHoldImmediate()
     {
         _portalHoldActive = false;
@@ -255,24 +307,77 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     {
         _bursts.Clear();
         _wobbleClock = 0f;
+        _additiveLens = 0f;
+        _appliedAdditiveLens = false;
         ClearPortalDriveHoldImmediate();
+        ClearSpeedDepthOfFieldImmediate();
         SnapToBase();
+    }
+
+    /// <summary>True while a pad, ramp, grapple, button boost, or any other speed effect is still on the car.</summary>
+    public static void SetSpeedBoostDepthOfField(bool active)
+    {
+        s_speedDofWanted = active;
+    }
+
+    /// <summary>
+    /// Hold Gaussian depth of field for a one-shot speed effect (forcefield launch).
+    /// The post-boost tail is added when this window ends.
+    /// </summary>
+    public static void PulseSpeedDepthOfField(float seconds)
+    {
+        if (seconds <= 0f)
+            return;
+        s_speedDofPulseUntil = Mathf.Max(s_speedDofPulseUntil, Time.unscaledTime + seconds);
+    }
+
+    public void ClearSpeedDepthOfFieldImmediate()
+    {
+        s_speedDofWanted = false;
+        s_speedDofPulseUntil = 0f;
+        s_speedDofReleaseAt = -1f;
+        s_speedDofBlend = 0f;
+        s_speedDofGaussian = false;
+        s_speedDofFrame = Time.frameCount;
+        ApplySpeedDepthOfField();
     }
 
     private void LateUpdate()
     {
         float dt = Time.unscaledDeltaTime;
+        UpdateSpeedDepthOfField(dt);
         UpdatePortalHoldWeight(dt);
 
         bool hasBursts = _bursts.Count > 0;
         bool hasPortal = _portalHoldWeight > 0.0001f || _portalHoldActive || _portalHoldFadingOut || _portalHoldLatched;
+        bool hasAdditive = Mathf.Abs(_additiveLens) > 1e-3f;
         if (!hasBursts && !hasPortal)
+        {
+            if (hasAdditive)
+            {
+                if (EnsureSettings())
+                {
+                    ApplyCenteredLens(_additiveLens);
+                    _appliedAdditiveLens = true;
+                }
+            }
+            else if (_appliedAdditiveLens)
+            {
+                if (EnsureSettings())
+                    RestoreLensNeutral();
+                _appliedAdditiveLens = false;
+            }
+
+            ApplyVoidPostExposure();
+            ApplyCarLensOverride();
             return;
+        }
 
         if (!EnsureSettings())
         {
             _bursts.Clear();
             ClearPortalDriveHoldImmediate();
+            ApplyCarLensOverride();
             return;
         }
 
@@ -346,13 +451,52 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
             cy = Mathf.Clamp(cy - wob, -1f, 1f);
         }
 
+        if (Mathf.Abs(_additiveLens) > 1e-3f)
+        {
+            lensSum += _additiveLens;
+            _appliedAdditiveLens = true;
+        }
+
         SetLD(lensSum, scale, cx, cy);
 
         if (_bursts.Count == 0 && _portalHoldWeight <= 0f && !_portalHoldActive && !_portalHoldFadingOut && !_portalHoldLatched)
         {
             _wobbleClock = 0f;
-            SnapToBase();
+            if (Mathf.Abs(_additiveLens) > 1e-3f)
+                ApplyCenteredLens(_additiveLens);
+            else
+            {
+                _appliedAdditiveLens = false;
+                SnapToBase();
+            }
         }
+
+        ApplyVoidPostExposure();
+        ApplyCarLensOverride();
+    }
+
+    /// <summary>Car speed/boost lens. Applied again at the end of LateUpdate so a reset cannot clear it before the frame draws.</summary>
+    public static void SetCarLens(float intensity)
+    {
+        s_carLens = Mathf.Clamp(intensity, -1f, 1f);
+        s_carLensSet = true;
+    }
+
+    public static void ClearCarLens()
+    {
+        s_carLens = 0f;
+        s_carLensSet = false;
+    }
+
+    private void ApplyCarLensOverride()
+    {
+        // While a car is driving the lens, its value is the only lens (0 included). Bursts can't add or zoom on top.
+        if (s_carLensSet && (_ld != null || EnsureSettings()) && _ld != null)
+        {
+            SetLensIntensityOnly(s_carLens);
+            RestoreLensShape();
+        }
+        debugVolumeLensIntensity = _ld != null ? _ld.intensity.value : 0f;
     }
 
     private void UpdatePortalHoldWeight(float dt)
@@ -397,7 +541,7 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     public void SetChromaticIntensity(float v) => chromaticIntensity = Mathf.Clamp01(v);
     public void SetLensParams(float intensity, float scale, float centerX, float centerY)
     {
-        lensIntensity = Mathf.Clamp(intensity, -100f, 100f);
+        lensIntensity = Mathf.Clamp(intensity, -1f, 1f);
         lensScale = Mathf.Clamp(scale, 0.01f, 1f);
         lensCenterX = Mathf.Clamp(centerX, -1f, 1f);
         lensCenterY = Mathf.Clamp(centerY, -1f, 1f);
@@ -407,10 +551,79 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     {
         if (!EnsureSettings()) return;
         SetCA(0f);
-        SetLD(0f, 1f, 0f, 0f);
+        RestoreLensNeutral();
         SetBloom(_baseBloom);
         SetSaturation(_baseSaturation);
         SetHueShift(_baseHueShift);
+        ApplyVoidPostExposure();
+    }
+
+    private void UpdateSpeedDepthOfField(float dt)
+    {
+        if (s_speedDofFrame != Time.frameCount)
+        {
+            s_speedDofFrame = Time.frameCount;
+            AdvanceSpeedDepthOfField(dt);
+        }
+
+        ApplySpeedDepthOfField();
+    }
+
+    private void AdvanceSpeedDepthOfField(float dt)
+    {
+        bool affected = s_speedDofWanted || Time.unscaledTime < s_speedDofPulseUntil;
+        float step = dt / Mathf.Max(0.05f, dofStartFadeSeconds);
+
+        if (affected)
+            s_speedDofReleaseAt = -1f;
+        else if (s_speedDofGaussian && s_speedDofReleaseAt < 0f && s_speedDofBlend > 0.02f)
+            s_speedDofReleaseAt = Time.unscaledTime + Mathf.Max(0f, dofHoldAfterBoost);
+        else if (!s_speedDofGaussian)
+            s_speedDofReleaseAt = -1f;
+
+        bool tail = !affected && s_speedDofReleaseAt >= 0f && Time.unscaledTime < s_speedDofReleaseAt;
+        if (affected)
+            s_speedDofBlend = Mathf.MoveTowards(s_speedDofBlend, 1f, step);
+        else if (!tail)
+            s_speedDofBlend = Mathf.MoveTowards(s_speedDofBlend, 0f, step);
+
+        // Gaussian stays on through the tail and the fade back to the rest start.
+        s_speedDofGaussian = affected || tail || s_speedDofBlend > 0.015f;
+        if (!s_speedDofGaussian)
+        {
+            s_speedDofBlend = 0f;
+            s_speedDofReleaseAt = -1f;
+        }
+    }
+
+    private void ApplySpeedDepthOfField()
+    {
+        if (_dof == null && !EnsureSettings())
+            return;
+        if (_dof == null)
+            return;
+
+        float rest = Mathf.Max(0f, dofGaussianStartRest);
+        float boost = Mathf.Max(0f, dofGaussianStartBoost);
+        float start = Mathf.Lerp(rest, boost, Mathf.SmoothStep(0f, 1f, s_speedDofBlend));
+
+        _dof.active = true;
+        _dof.mode.overrideState = true;
+        _dof.mode.value = s_speedDofGaussian ? DepthOfFieldMode.Gaussian : DepthOfFieldMode.Off;
+        _dof.gaussianStart.overrideState = true;
+        _dof.gaussianStart.value = start;
+    }
+
+    private void ApplyVoidPostExposure()
+    {
+        if (_colorAdj == null && !EnsureSettings())
+            return;
+        if (_colorAdj == null)
+            return;
+
+        float exposure = Mathf.Lerp(_basePostExposure, voidNearPostExposure, s_voidProximity01);
+        _colorAdj.postExposure.overrideState = true;
+        _colorAdj.postExposure.value = exposure;
     }
 
     private void SetCA(float intensity)
@@ -442,21 +655,95 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         _colorAdj.hueShift.value = Mathf.Clamp(hueShift, -180f, 180f);
     }
 
+    private void ApplyCenteredLens(float authoredIntensity)
+    {
+        // Intensity only. Scale, center, and axis multipliers stay on the Volume,
+        // so this number matches dragging Lens Distortion intensity in the inspector.
+        SetLensIntensityOnly(authoredIntensity);
+        RestoreLensShape();
+    }
+
+    private void SetLensIntensityOnly(float intensity)
+    {
+        if (_ld == null) return;
+        _ld.active = true;
+        _ld.intensity.overrideState = true;
+        _ld.intensity.value = Mathf.Clamp(intensity, -1f, 1f);
+    }
+
+    /// <summary>Put scale, center, and axis multipliers back to the Volume profile. Does not change intensity.</summary>
+    private void RestoreLensShape()
+    {
+        if (_ld == null || !_cachedLensBase) return;
+
+        _ld.scale.overrideState = true;
+        _ld.scale.value = Mathf.Clamp(_baseLensScale, 0.01f, 5f);
+        _ld.center.overrideState = true;
+        _ld.center.value = _baseLensCenter;
+        _ld.xMultiplier.overrideState = true;
+        _ld.xMultiplier.value = Mathf.Max(1e-4f, _baseLensX);
+        _ld.yMultiplier.overrideState = true;
+        _ld.yMultiplier.value = Mathf.Max(1e-4f, _baseLensY);
+    }
+
+    private void RestoreLensNeutral()
+    {
+        SetLensIntensityOnly(0f);
+        RestoreLensShape();
+    }
+
+    /// <summary>
+    /// Sustained lens stacked under one-shot bursts. Negative bulges outward (edges stretch, center stays put).
+    /// </summary>
+    public void SetAdditiveLens(float authoredIntensity)
+    {
+        _additiveLens = Mathf.Clamp(authoredIntensity, -1f, 1f);
+    }
+
+    /// <summary>Write the sustained lens immediately. LateUpdate also applies it; this covers whichever controller runs last.</summary>
+    public void ApplyAdditiveLensNow()
+    {
+        if (!EnsureSettings()) return;
+        if (Mathf.Abs(_additiveLens) > 1e-3f)
+        {
+            ApplyCenteredLens(_additiveLens);
+            _appliedAdditiveLens = true;
+        }
+        else if (_appliedAdditiveLens)
+        {
+            RestoreLensNeutral();
+            _appliedAdditiveLens = false;
+        }
+    }
+
     private void SetLD(float intensity, float scale, float cx, float cy)
     {
         if (_ld == null) return;
 
         _ld.intensity.overrideState = true;
-        _ld.intensity.value = Mathf.Clamp(intensity, -100f, 100f);
+        _ld.intensity.value = ToUrpLensIntensity(intensity);
 
         _ld.scale.overrideState = true;
         _ld.scale.value = Mathf.Clamp(scale, 0.01f, 1f);
 
+        // cx/cy are offsets from the middle (0 = screen center). URP's center is a UV,
+        // and (0.5, 0.5) is the middle. Writing 0 here aims the lens at the bottom-left corner.
         _ld.center.overrideState = true;
         _ld.center.value = new Vector2(
-            Mathf.Clamp(cx, -1f, 1f),
-            Mathf.Clamp(cy, -1f, 1f)
+            Mathf.Clamp(0.5f + cx, 0f, 1f),
+            Mathf.Clamp(0.5f + cy, 0f, 1f)
         );
+
+        _ld.xMultiplier.overrideState = true;
+        _ld.xMultiplier.value = 1f;
+        _ld.yMultiplier.overrideState = true;
+        _ld.yMultiplier.value = 1f;
+    }
+
+    /// <summary>Volume lens intensity is already -1..1. Negative bulges outward.</summary>
+    private static float ToUrpLensIntensity(float authored)
+    {
+        return Mathf.Clamp(authored, -1f, 1f);
     }
 
     private bool EnsureSettings()
@@ -474,6 +761,7 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         volume.profile.TryGet(out _ld);
         volume.profile.TryGet(out _bloom);
         volume.profile.TryGet(out _colorAdj);
+        volume.profile.TryGet(out _dof);
 
         if (_ca != null)
             _ca.intensity.overrideState = true;
@@ -483,6 +771,14 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
             _ld.intensity.overrideState = true;
             _ld.scale.overrideState = true;
             _ld.center.overrideState = true;
+            if (!_cachedLensBase)
+            {
+                _baseLensScale = _ld.scale.value;
+                _baseLensCenter = _ld.center.value;
+                _baseLensX = _ld.xMultiplier.value;
+                _baseLensY = _ld.yMultiplier.value;
+                _cachedLensBase = true;
+            }
         }
 
         if (_bloom != null)
@@ -511,6 +807,12 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
                 _baseHueShift = Mathf.Clamp(_colorAdj.hueShift.value, -180f, 180f);
                 _cachedBaseHueShift = true;
             }
+            _colorAdj.postExposure.overrideState = true;
+            if (!_cachedBasePostExposure)
+            {
+                _basePostExposure = _colorAdj.postExposure.value;
+                _cachedBasePostExposure = true;
+            }
         }
 
         return (_ca != null) || (_ld != null) || (_bloom != null) || (_colorAdj != null);
@@ -522,5 +824,6 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         if (!profile.TryGet<LensDistortion>(out _)) profile.Add<LensDistortion>(true);
         if (!profile.TryGet<Bloom>(out _)) profile.Add<Bloom>(true);
         if (!profile.TryGet<ColorAdjustments>(out _)) profile.Add<ColorAdjustments>(true);
+        if (!profile.TryGet<DepthOfField>(out _)) profile.Add<DepthOfField>(true);
     }
 }

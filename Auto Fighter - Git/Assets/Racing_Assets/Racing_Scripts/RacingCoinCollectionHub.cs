@@ -25,8 +25,6 @@ public class RacingCoinCollectionHub : MonoBehaviour
 
     [Header("Default Fallback")]
     [SerializeField] private float popupHeight = 0.5f;
-    [SerializeField] private float sfxMinDistance = 5f;
-    [SerializeField] private float sfxMaxDistance = 40f;
 
     [Header("Coin Type Assets (Drag CoinDataSO here)")]
     [Tooltip("Optional per-type CoinData assets. If set, popup/SFX/flash/shake are pulled from these automatically.")]
@@ -61,7 +59,6 @@ public class RacingCoinCollectionHub : MonoBehaviour
         bool useCustomPopupColors = false,
         Color customPopupTextColor = default,
         Color customPopupOutlineColor = default,
-        AudioClip[] customCollectSounds = null,
         float customCollectVolume = -1f,
         float customBasePitch = -1f,
         float customPitchVariance = -1f)
@@ -122,68 +119,21 @@ public class RacingCoinCollectionHub : MonoBehaviour
                 TriggerScreenShake(resolvedCoinData);
         }
 
-        AudioClip[] mappedSounds = mappedCoinData != null ? mappedCoinData.collectSounds : null;
-        AudioClip[] fallbackSounds = fallbackCoinData != null ? fallbackCoinData.collectSounds : null;
-        AudioClip clip = PickClip(customCollectSounds, mappedSounds, fallbackSounds);
-        if (clip != null)
-        {
-            float volume = customCollectVolume >= 0f
-                ? customCollectVolume
-                : (resolvedCoinData != null ? resolvedCoinData.collectVolume : 1f);
-            float basePitch = customBasePitch >= 0f
-                ? customBasePitch
-                : (resolvedCoinData != null ? resolvedCoinData.basePitch : 1f);
-            float pitchVariance = customPitchVariance >= 0f
-                ? customPitchVariance
-                : (resolvedCoinData != null ? resolvedCoinData.pitchVariance : 0.05f);
-            float pitch = Mathf.Clamp(basePitch + UnityEngine.Random.Range(-pitchVariance, pitchVariance), 0.01f, 3f);
-            PlayClip3D(clip, worldPosition, volume, pitch);
-        }
-    }
+        float volume = customCollectVolume >= 0f
+            ? customCollectVolume
+            : (resolvedCoinData != null ? resolvedCoinData.collectVolume : 1f);
+        float basePitch = customBasePitch >= 0f
+            ? customBasePitch
+            : (resolvedCoinData != null ? resolvedCoinData.basePitch : 1f);
+        float pitchVariance = customPitchVariance >= 0f
+            ? customPitchVariance
+            : (resolvedCoinData != null ? resolvedCoinData.pitchVariance : 0.05f);
+        float pitch = Mathf.Clamp(basePitch + Random.Range(-pitchVariance, pitchVariance), 0.01f, 3f);
 
-    private static AudioClip PickClip(AudioClip[] preferred, AudioClip[] mapped, AudioClip[] fallback)
-    {
-        if (TryPick(preferred, out var picked)) return picked;
-        if (TryPick(mapped, out picked)) return picked;
-        if (TryPick(fallback, out picked)) return picked;
-        return null;
-    }
-
-    private static bool TryPick(AudioClip[] clips, out AudioClip clip)
-    {
-        clip = null;
-        if (clips == null || clips.Length == 0) return false;
-
-        for (int i = 0; i < 8; i++)
-        {
-            var candidate = clips[UnityEngine.Random.Range(0, clips.Length)];
-            if (candidate != null)
-            {
-                clip = candidate;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void PlayClip3D(AudioClip clip, Vector3 worldPos, float volume, float pitch)
-    {
-        if (clip == null) return;
-
-        GameObject go = new GameObject("CoinCollectSFX");
-        go.transform.position = worldPos;
-
-        var src = go.AddComponent<AudioSource>();
-        src.spatialBlend = 1f;
-        src.rolloffMode = AudioRolloffMode.Linear;
-        src.minDistance = Mathf.Max(0.01f, sfxMinDistance);
-        src.maxDistance = Mathf.Max(src.minDistance + 0.1f, sfxMaxDistance);
-        src.clip = clip;
-        src.volume = Mathf.Clamp01(volume);
-        src.pitch = Mathf.Max(0.01f, pitch);
-        src.Play();
-
-        Destroy(go, clip.length / Mathf.Max(0.01f, Mathf.Abs(src.pitch)));
+        var collectEvent = resolvedCoinData != null ? resolvedCoinData.collectEvent : default;
+        var sfx = RacingUISoundManager.Get();
+        if (sfx != null)
+            sfx.PlayCoinCollect(collectEvent, worldPosition, volume, pitch);
     }
 
     private void TriggerScreenShake(CoinDataSO coinData)

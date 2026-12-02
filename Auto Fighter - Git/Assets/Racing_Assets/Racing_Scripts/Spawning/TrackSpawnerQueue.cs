@@ -138,6 +138,9 @@ public class TrackSpawnerQueue : MonoBehaviour
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         _distanceMeter = FindObjectOfType<TrackDistanceMeter>();
         _sequentialIndex = 0;

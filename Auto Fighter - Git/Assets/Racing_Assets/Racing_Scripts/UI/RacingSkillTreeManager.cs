@@ -197,7 +197,7 @@ public class RacingSkillTreeManager : MonoBehaviour
         {
             case SkillType.ForcefieldUnlock: return quest.IsForcefieldUnlocked;
             case SkillType.TurretUnlock: return quest.IsTurretUnlocked;
-            case SkillType.CoinFriendUnlock: return quest.IsCoinFriendUnlocked;
+            case SkillType.GrappleHookUnlock: return quest.IsGrappleHookUnlocked;
             default: return false;
         }
     }
@@ -435,6 +435,22 @@ public class RacingSkillTreeManager : MonoBehaviour
         // start from 0 (no base add); apply add/mul chain (mul on 0 is neutral, but kept for symmetry)
         float v = ApplyStatChain(0f, SkillType.CoinBase_Add, SkillType.CoinBase_Mul);
         return Mathf.RoundToInt(Mathf.Max(0f, v));
+    }
+
+    /// <summary>
+    /// Value of one collected coin, whether the car drives over it or the coin compadre delivers it.
+    /// Stacks the coin's own value, Raw Coin Value, any flat bonus (compadre coin boost), then Double Value.
+    /// </summary>
+    public int ResolvePickupCoinValue(int coinBaseValue, int extraFlatBonus = 0)
+    {
+        int value = Mathf.Max(0, coinBaseValue) + Mathf.Max(0, extraFlatBonus);
+        value += GetCoinBaseAdd();
+
+        float doubleChance = GetCoinDoubleChance();
+        if (doubleChance > 0f && UnityEngine.Random.value < doubleChance)
+            value *= 2;
+
+        return Mathf.Max(0, value);
     }
 
     // ------------------------------------------------------------------------
@@ -696,8 +712,8 @@ public class RacingSkillTreeManager : MonoBehaviour
             case SkillType.TurretUnlock:
                 questType = RacingQuestType.Turret;
                 return true;
-            case SkillType.CoinFriendUnlock:
-                questType = RacingQuestType.CoinFriend;
+            case SkillType.GrappleHookUnlock:
+                questType = RacingQuestType.GrappleHook;
                 return true;
             default:
                 questType = default;
@@ -718,7 +734,7 @@ public class RacingSkillTreeManager : MonoBehaviour
         {
             case RacingQuestType.Forcefield: return quest.IsForcefieldUnlocked;
             case RacingQuestType.Turret: return quest.IsTurretUnlocked;
-            default: return quest.IsCoinFriendUnlocked;
+            default: return quest.IsGrappleHookUnlocked;
         }
     }
 
@@ -932,7 +948,7 @@ public class RacingSkillTreeManager : MonoBehaviour
         if (q == null) return;
         if (q.IsForcefieldUnlocked) RevealUnlockSkillForQuest(RacingQuestType.Forcefield);
         if (q.IsTurretUnlocked) RevealUnlockSkillForQuest(RacingQuestType.Turret);
-        if (q.IsCoinFriendUnlocked) RevealUnlockSkillForQuest(RacingQuestType.CoinFriend);
+        if (q.IsGrappleHookUnlocked) RevealUnlockSkillForQuest(RacingQuestType.GrappleHook);
     }
 
     public void RefreshQuestUnlockReveals()
@@ -952,7 +968,7 @@ public class RacingSkillTreeManager : MonoBehaviour
                 target = SkillType.TurretUnlock;
                 break;
             default:
-                target = SkillType.CoinFriendUnlock;
+                target = SkillType.GrappleHookUnlock;
                 break;
         }
 

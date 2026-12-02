@@ -44,6 +44,18 @@ public class CarLandingConfig : MonoBehaviour
     [Tooltip("Fraction of sideways speed kept by the end of the window (1 = keep all, 0 = kill all).")]
     [SerializeField, Range(0f, 1f)] private float landingSlipLateralKeep = 0.75f;
 
+    [Header("Landing Stick / Flatten")]
+    [Tooltip("Ease onto the landing surface in the air, then cancel bounce on contact. Does not glue the car down.")]
+    [SerializeField] private bool enableLandingStickFlatten = true;
+    [Tooltip("Keep cancelling separating bounce for this long after touchdown. Does not pull the car into the ground.")]
+    [SerializeField, Min(0f)] private float landingStickSeconds = 0.1f;
+    [Tooltip("Start blending toward the landing surface this far above the ground so contact is not a snap.")]
+    [SerializeField, Min(0.5f)] private float preLandAlignDistance = 4.5f;
+    [Tooltip("How quickly to ease onto the landing surface while descending.")]
+    [SerializeField, Min(0f)] private float preLandAlignSpeed = 9f;
+    [Tooltip("Tilted landings with car-up·ground at least this high keep driving instead of bad-landing crash. Roof/side still crash.")]
+    [SerializeField, Range(-0.2f, 1f)] private float flattenInsteadOfCrashUpDotMin = 0.25f;
+
     [Header("Bad Landing Crash")]
     [Tooltip("Crash (with damage) when landing tilted — on side, roof, nose, or tail instead of flat on wheels.")]
     [SerializeField] private bool enableBadLandingCrash = true;
@@ -80,6 +92,11 @@ public class CarLandingConfig : MonoBehaviour
     public float LandingSlipCarryFraction => landingSlipCarryFraction;
     public float LandingSlipMaxAlignDegrees => landingSlipMaxAlignDegrees;
     public float LandingSlipLateralKeep => landingSlipLateralKeep;
+    public bool EnableLandingStickFlatten => enableLandingStickFlatten;
+    public float LandingStickSeconds => landingStickSeconds;
+    public float PreLandAlignDistance => preLandAlignDistance;
+    public float PreLandAlignSpeed => preLandAlignSpeed;
+    public float FlattenInsteadOfCrashUpDotMin => flattenInsteadOfCrashUpDotMin;
     public bool EnableBadLandingCrash => enableBadLandingCrash;
     public float BadLandingMinAirborneSeconds => badLandingMinAirborneSeconds;
     public float BadLandingUpAlignDotMin => badLandingUpAlignDotMin;

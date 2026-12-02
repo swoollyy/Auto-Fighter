@@ -1,81 +1,146 @@
+using FMODUnity;
 using UnityEngine;
-using System.Collections;
+using UnityEngine.SceneManagement;
 
+/// <summary>
+/// One-shot FMOD hub. Assign events here and call Play* — do not add a Studio Event Emitter per sound.
+/// Emitters are only for looping / world-attached audio.
+/// </summary>
+[DefaultExecutionOrder(-50)]
 [DisallowMultipleComponent]
 public class RacingUISoundManager : MonoBehaviour
 {
     public static RacingUISoundManager Instance { get; private set; }
 
-    [Header("UI SFX (assign in inspector)")]
-    [SerializeField] private AudioClip buttonHoverClip;
-    [SerializeField] private AudioClip buttonSelectClip;
-    [SerializeField] private AudioClip buttonDeselectClip;
-    [SerializeField] private AudioClip purchaseSkillClip;
-    [SerializeField] private AudioClip purchaseCurrencyClip;
+    [Header("UI")]
+    [SerializeField] private EventReference hoverEvent;
+    [SerializeField] private EventReference purchaseEvent;
+    [SerializeField] private EventReference unableToPurchaseEvent;
 
-    [Header("Volumes")]
-    [Range(0f, 1f)][SerializeField] private float hoverVolume = 0.7f;
-    [Range(0f, 1f)][SerializeField] private float selectVolume = 0.9f;
-    [Range(0f, 1f)][SerializeField] private float purchaseVolume = 1f;
-    [Range(0f, 1f)][SerializeField] private float currencyVolume = 1f;
+    [Header("Coins")]
+    [SerializeField] private EventReference coinCollectEvent;
+    [SerializeField] private EventReference coinDepositEvent;
+    [SerializeField] private EventReference runCompleteCoinEvent;
 
-    private Transform _sfxRoot;
+    [Header("Goo Iris")]
+    [SerializeField] private EventReference gooStartEvent;
+    [SerializeField] private EventReference gooPersistEvent;
+    [SerializeField] private EventReference gooFinishEvent;
+
+    [Header("Void Wall")]
+    [Tooltip("Looping dread while looking back at the void. Leave empty to reuse Goo Persist.")]
+    [SerializeField] private EventReference voidPersistEvent;
+
+    [Header("Fuel")]
+    [SerializeField] private EventReference outOfFuelEvent;
+
+    public EventReference CoinCollectEvent => coinCollectEvent;
+    public EventReference GooStartEvent => gooStartEvent;
+    public EventReference GooPersistEvent => gooPersistEvent;
+    public EventReference GooFinishEvent => gooFinishEvent;
+    public EventReference VoidPersistEvent => voidPersistEvent;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void InstallFmodListenerHook()
+    {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        SceneManager.sceneLoaded += OnSceneLoaded;
+        EnsureFmodListeners();
+    }
+
+    private static void OnSceneLoaded(Scene _, LoadSceneMode __) => EnsureFmodListeners();
+
+    /// <summary>
+    /// Player builds do not invent an FMOD listener. Without one, every 3D event
+    /// is attenuated from the origin and the run is silent. The editor still sounds
+    /// fine because content starts near that default listener.
+    /// </summary>
+    public static void EnsureFmodListeners()
+    {
+        AudioListener[] listeners = Object.FindObjectsOfType<AudioListener>(true);
+        for (int i = 0; i < listeners.Length; i++)
+        {
+            AudioListener listener = listeners[i];
+            if (listener == null) continue;
+            if (listener.GetComponent<StudioListener>() != null) continue;
+            listener.gameObject.AddComponent<StudioListener>();
+        }
+    }
+
+    public static RacingUISoundManager Get()
+    {
+        if (Instance != null) return Instance;
+        Instance = FindObjectOfType<RacingUISoundManager>();
+        return Instance;
+    }
 
     void Awake()
     {
         if (Instance && Instance != this) { Destroy(gameObject); return; }
         Instance = this;
-
-        // Create a small parent so created SFX objects are organized under the UI root
-        _sfxRoot = new GameObject("SFX_UI_Root").transform;
-        _sfxRoot.SetParent(transform, false);
     }
 
-    public void PlayHover()
+    void OnDestroy()
     {
-        Play2DClip(buttonHoverClip, hoverVolume);
+        if (Instance == this) Instance = null;
     }
 
-    public void PlaySelect()
+    public void PlayHover() => Play(hoverEvent);
+
+    public void PlayUnableToPurchase() => Play(unableToPurchaseEvent);
+
+    public void PlayPurchaseSkill() => Play(purchaseEvent);
+
+    public void PlayCoinCollect(Vector3 worldPos, float volume = 1f, float pitch = 1f)
     {
-        Play2DClip(buttonSelectClip, selectVolume);
+        Play(coinCollectEvent, worldPos, spatial: true, volume, pitch);
     }
 
-    public void PlayDeselect()
+    public void PlayCoinCollect(EventReference evt, Vector3 worldPos, float volume = 1f, float pitch = 1f)
     {
-        Play2DClip(buttonDeselectClip, selectVolume * 0.8f);
+        Play(evt.IsNull ? coinCollectEvent : evt, worldPos, spatial: true, volume, pitch);
     }
 
-    public void PlayPurchaseSkill()
+    public void PlayCoinDeposit() => Play(coinDepositEvent);
+
+    public void PlayRunCompleteCoin() => Play(runCompleteCoinEvent);
+
+    public void PlayGooStart() => Play(gooStartEvent);
+
+    public void PlayGooFinish() => Play(gooFinishEvent);
+
+    public void PlayOutOfFuel() => Play(outOfFuelEvent);
+
+    public static void Play(EventReference evt)
     {
-        Play2DClip(purchaseSkillClip, purchaseVolume);
+        if (evt.IsNull) return;
+        RuntimeManager.PlayOneShot(evt);
     }
 
-    public void PlayPurchaseCurrency()
+    public static void Play(EventReference evt, Vector3 worldPos, bool spatial, float volume = 1f, float pitch = 1f)
     {
-        Play2DClip(purchaseCurrencyClip, currencyVolume);
-    }
+        if (evt.IsNull) return;
 
-    private void Play2DClip(AudioClip clip, float volume = 1f)
-    {
-        if (clip == null) return;
-        StartCoroutine(SpawnAndPlay(clip, Mathf.Clamp01(volume)));
-    }
+        bool useDefaults = Mathf.Approximately(volume, 1f) && Mathf.Approximately(pitch, 1f);
+        if (useDefaults)
+        {
+            if (spatial) RuntimeManager.PlayOneShot(evt, worldPos);
+            else RuntimeManager.PlayOneShot(evt);
+            return;
+        }
 
-    private IEnumerator SpawnAndPlay(AudioClip clip, float volume)
-    {
-        var go = new GameObject("SFX_UI_" + (clip ? clip.name : "null"));
-        go.transform.SetParent(_sfxRoot, false);
-        var src = go.AddComponent<AudioSource>();
-        src.clip = clip;
-        src.playOnAwake = false;
-        src.loop = false;
-        src.spatialBlend = 0f; // 2D UI
-        src.volume = volume;
-        src.dopplerLevel = 0f;
-        src.Play();
-        float t = clip.length / Mathf.Max(0.01f, Mathf.Abs(src.pitch));
-        yield return new WaitForSeconds(t);
-        if (go) Destroy(go);
+        try
+        {
+            var instance = RuntimeManager.CreateInstance(evt);
+            if (spatial)
+                instance.set3DAttributes(RuntimeUtils.To3DAttributes(worldPos));
+            instance.setVolume(Mathf.Clamp01(volume));
+            instance.setPitch(Mathf.Max(0.01f, pitch));
+            instance.start();
+            instance.release();
+        }
+        catch (EventNotFoundException)
+        {
+        }
     }
 }

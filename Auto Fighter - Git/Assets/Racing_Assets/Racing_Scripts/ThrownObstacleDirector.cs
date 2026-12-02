@@ -509,40 +509,7 @@ public class ThrownObstacleDirector : MonoBehaviour, ITrackSpawnQueueSource
 
     private bool TrySpawnTelegraph(Vector3 impactPos, float telegraphRadius, float flightTime)
     {
-        if (groundRingPrefab == null || ProjectilePool.Instance == null)
-            return false;
-
-        var tele = ProjectilePool.Instance.Get(groundRingPrefab);
-        if (tele == null) return false;
-
-        tele.transform.position = impactPos;
-        tele.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-        tele.SetActive(true);
-
-        float holdSeconds = Mathf.Max(0f, flightTime - 0.05f);
-
-        var decalTele = tele.GetComponent<URPDecalTelegraph>();
-        if (decalTele != null)
-        {
-            decalTele.SetWorldPose(impactPos);
-            decalTele.Play(
-                radius: telegraphRadius,
-                seconds: holdSeconds,
-                onComplete: () => ProjectilePool.Instance.Return(groundRingPrefab, tele));
-            return true;
-        }
-
-        var gr = tele.GetComponent<GroundRing>();
-        if (gr != null)
-        {
-            gr.Play(
-                telegraphRadius,
-                onComplete: () => ProjectilePool.Instance.Return(groundRingPrefab, tele),
-                holdOverride: holdSeconds);
-            return true;
-        }
-
-        StartCoroutine(ReturnTelegraphLater(groundRingPrefab, tele, Mathf.Max(0.1f, holdSeconds)));
+        ThrownLandingCircle.Show(impactPos, telegraphRadius, Mathf.Max(0.12f, flightTime));
         return true;
     }
 
@@ -712,13 +679,6 @@ public class ThrownObstacleDirector : MonoBehaviour, ITrackSpawnQueueSource
     internal void NotifyProjectileExploded(ThrownObstacle ob, Vector3 position, float radius)
     {
         GameManager_Racing.Instance?.HandleProjectileExplosion(position, radius);
-    }
-
-    private System.Collections.IEnumerator ReturnTelegraphLater(GameObject prefab, GameObject instance, float delay)
-    {
-        yield return new WaitForSeconds(delay);
-        if (instance != null && prefab != null && ProjectilePool.Instance != null)
-            ProjectilePool.Instance.Return(prefab, instance);
     }
 
     public void ForceSpawnAt(Vector3 origin, Vector3 landing, bool explosive)

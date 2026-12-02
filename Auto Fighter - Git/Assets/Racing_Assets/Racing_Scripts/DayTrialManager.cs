@@ -208,16 +208,18 @@ public class DayTrialManager : MonoBehaviour
         return go.AddComponent<DayTrialManager>();
     }
 
-    public void NotifyRunCompleted(float normalizedProgressReached)
+    public void NotifyRunCompleted(float normalizedProgressReached, int extraDaysPenalty = 0)
     {
         if (AllTrialsCompleted)
             return; // Endless mode (added later) takes over past the final trial.
+
+        extraDaysPenalty = Mathf.Max(0, extraDaysPenalty);
 
         var trial = CurrentConfig;
         if (trial == null)
         {
             // No TrialConfig list yet — still advance the day counter so run intros / HUD progress.
-            CurrentDay++;
+            CurrentDay += 1 + extraDaysPenalty;
             SaveState();
             OnStateChanged?.Invoke();
             if (verboseLogging)
@@ -229,7 +231,8 @@ public class DayTrialManager : MonoBehaviour
 
         if (verboseLogging)
             Debug.Log($"[DayTrial] Run done. Trial {CurrentTrialIndex} ('{trial.trialName}') day {CurrentDay}/{trial.dayLimit}. " +
-                      $"Reached {normalizedProgressReached:P0} vs target {trial.targetProgress:P0} -> {(reachedTarget ? "PASS" : "no")}.");
+                      $"Reached {normalizedProgressReached:P0} vs target {trial.targetProgress:P0} -> {(reachedTarget ? "PASS" : "no")}." +
+                      (extraDaysPenalty > 0 ? $" Void penalty +{extraDaysPenalty} day(s)." : ""));
 
         if (reachedTarget)
         {
@@ -241,7 +244,7 @@ public class DayTrialManager : MonoBehaviour
         }
         else
         {
-            CurrentDay++;
+            CurrentDay += 1 + extraDaysPenalty;
             SaveState();
             OnStateChanged?.Invoke();
         }

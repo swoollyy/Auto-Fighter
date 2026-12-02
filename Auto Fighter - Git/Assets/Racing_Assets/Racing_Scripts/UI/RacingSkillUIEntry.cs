@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
 
-public class RacingSkillUIEntry : MonoBehaviour
+public class RacingSkillUIEntry : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
 {
     [Header("UI")]
     [SerializeField] private TMP_Text nameText;
@@ -23,7 +23,9 @@ public class RacingSkillUIEntry : MonoBehaviour
     private RacingSkillTreeManager mgr;
     private TMP_Text nodeButtonLabel;
 
-    public System.Action<SkillDefinition> Selected;
+    public System.Action<SkillDefinition> Hovered;
+    public System.Action<SkillDefinition> Unhovered;
+    public System.Action<SkillDefinition> Clicked;
 
     public SkillDefinition GetDefinition() => def;
 
@@ -55,7 +57,7 @@ public class RacingSkillUIEntry : MonoBehaviour
             rootBtn.navigation = nav;
 
             rootBtn.onClick.RemoveAllListeners();
-            rootBtn.onClick.AddListener(() => { if (def != null) Selected?.Invoke(def); });
+            rootBtn.onClick.AddListener(() => { if (def != null) Clicked?.Invoke(def); });
         }
 
         // TMP often has Raycast Target on by default → steals hits from overlapping skill nodes / wrong pick order.
@@ -69,6 +71,21 @@ public class RacingSkillUIEntry : MonoBehaviour
             button.raycastTarget = false;
 
         Refresh();
+    }
+
+    public void OnPointerEnter(PointerEventData eventData)
+    {
+        if (def != null) Hovered?.Invoke(def);
+    }
+
+    public void OnPointerExit(PointerEventData eventData)
+    {
+        if (def != null) Unhovered?.Invoke(def);
+    }
+
+    public void NotifyHovered()
+    {
+        if (def != null) Hovered?.Invoke(def);
     }
 
     private void CacheNodeButtonLabel()

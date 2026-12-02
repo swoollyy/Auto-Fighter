@@ -145,6 +145,14 @@ public class SideShooterProjectile : MonoBehaviour
 
     private void HitCar(CarController car, Collider carCol)
     {
+        if (_consumed || car == null)
+            return;
+
+        if (carCol == null)
+            carCol = car.GetComponent<Collider>();
+        if (carCol == null)
+            return;
+
         Vector3 hitPoint = carCol.ClosestPoint(transform.position);
         Vector3 hitDir = car.transform.position - transform.position;
         hitDir.y = 0f;
@@ -161,6 +169,18 @@ public class SideShooterProjectile : MonoBehaviour
             return;
         }
 
+        // Same upright slowdown as driving through a prop. The old path tumbled and flipped the car.
+        if (car.FuelFocusSoftCrash)
+        {
+            float impact = Mathf.Max(crashImpactSpeed, speed);
+            if (_rb != null)
+                impact = Mathf.Max(impact, _rb.velocity.magnitude);
+            car.ApplyFuelFocusSoftCrash(hitPoint, impact, crashFxSeverity, this);
+            PlayHitFx(hitPoint);
+            Consume();
+            return;
+        }
+
         car.ApplyDirectDamageWithCrashFX(
             hitHpDamage,
             hitFuelPercent,
@@ -168,10 +188,35 @@ public class SideShooterProjectile : MonoBehaviour
             normal,
             hitDir,
             crashImpactSpeed,
-            crashFxSeverity);
+            crashFxSeverity,
+            questCrashSource: this);
 
         PlayHitFx(hitPoint);
         Consume();
+    }
+
+    /// <summary>
+    /// Car trigger overlap and this projectile's own trigger both see the same hit.
+    /// <see cref="_consumed"/> keeps that pair from crashing the car twice.
+    /// </summary>
+    public void DeliverHit(CarController car)
+    {
+        if (_consumed || car == null)
+            return;
+
+        Collider carCol = null;
+        Collider[] cols = car.GetComponentsInChildren<Collider>();
+        for (int i = 0; i < cols.Length; i++)
+        {
+            Collider col = cols[i];
+            if (col != null && !col.isTrigger)
+            {
+                carCol = col;
+                break;
+            }
+        }
+
+        HitCar(car, carCol != null ? carCol : car.GetComponent<Collider>());
     }
 
     /// <summary>

@@ -13,7 +13,7 @@ MonoBehaviour:
   m_Name: VolumetricFogRendererFeatureLite
   m_EditorClassIdentifier: 
   m_Active: 1
-  renderInSceneView: 1
+  renderInSceneView: 0
   renderPassEvent: 500
   settings:
     fogDownsampleLevel: 4
@@ -100,7 +100,7 @@ MonoBehaviour:
   m_Active: 1
   m_Settings:
     technique: 0
-    maxDrawDistance: 1000
+    maxDrawDistance: 120
     decalLayers: 1
     dBufferSettings:
       surfaceData: 2
@@ -120,7 +120,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: cb2c375dec59d9f439e0befd385af553, type: 3}
   m_Name: TestFeature
   m_EditorClassIdentifier: 
-  m_Active: 1
+  m_Active: 0
 --- !u!114 &9132879674628738370
 MonoBehaviour:
   m_ObjectHideFlags: 0

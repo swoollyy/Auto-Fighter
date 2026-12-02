@@ -84,7 +84,7 @@ public class CreatureTypeConfig
 
     [Header("Behavior Tuning - Scared")]
     [Tooltip("Detection radius for the scared creature to notice the player.")]
-    [Min(0f)] public float scaredDetectionRadius = 15f;
+    [Min(0f)] public float scaredDetectionRadius = 18.75f;
 
     [Tooltip("Base flee speed when first startled.")]
     [Min(0f)] public float scaredBaseFleeSpeed = 4f;
@@ -134,10 +134,10 @@ public class CreatureTypeConfig
     public bool scaredFleeFromAggressive = true;
 
     [Tooltip("Radius to detect aggressive creatures.")]
-    [Min(0f)] public float scaredAggressiveDetectRadius = 18f;
+    [Min(0f)] public float scaredAggressiveDetectRadius = 22.5f;
 
     [Tooltip("If the aggressive creature is farther than this, the scared creature calms down and returns to idle/wander.")]
-    [Min(0f)] public float scaredAggressiveLoseFearDistance = 30f;
+    [Min(0f)] public float scaredAggressiveLoseFearDistance = 37.5f;
 
     [Tooltip("Speed multiplier applied when fleeing from an aggressive creature (on top of scared flee speed).")]
     [Min(0f)] public float scaredAggressiveFleeSpeedMultiplier = 1.25f;
@@ -146,7 +146,7 @@ public class CreatureTypeConfig
     [Tooltip("If true, critters treat NPC traffic layer (from spawner) as a threat to flee from.")]
     public bool scaredFleeFromNpcTraffic = true;
 
-    [Min(0f)] public float scaredNpcTrafficDetectRadius = 20f;
+    [Min(0f)] public float scaredNpcTrafficDetectRadius = 25f;
 
     [Header("Scared - Hunt Bugs (Passive)")]
     [Tooltip("If true, critters chase and kill passive bugs when no higher-priority threat.")]
@@ -275,6 +275,9 @@ public class CreatureTypeConfig
     [Tooltip("Torque applied to spin the car on impact.")]
     [Min(0f)] public float impactTorque = 6f;
 
+    [Tooltip("Fuel-focus mode: speed (m/s) the car is sent backward. It stays upright and keeps control. Bull rush multiplies this. Also capped by how fast the car was already going.")]
+    [Min(0f)] public float softCrashShoveSpeed = 16f;
+
     [Tooltip("Multiplier applied to all impact values when the hit occurs during a bull rush.")]
     [Min(1f)] public float bullRushImpactMultiplier = 1.5f;
 
@@ -317,7 +320,7 @@ public class CreatureTypeConfig
 
     [Min(0f)] public float throwerRunToObstacleSpeed = 7f;
 
-    [Tooltip("Layers treated as throwable environment obstacles.")]
+    [Tooltip("Layers treated as throwable environment obstacles. Gorillas only throw rocks; trees are ignored.")]
     public LayerMask throwerObstacleLayers = 1 << 20;
 
     [Header("Thrower (Gorilla) - Lift")]

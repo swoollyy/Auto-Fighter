@@ -21,10 +21,10 @@ MonoBehaviour:
   mode: 0
   baseValue: 0
   perLevelAdd: 1
-  uiPosition: {x: -300, y: 375}
+  uiPosition: {x: 0, y: 300}
   revealedAtStart: 0
   revealOnFirstSprocket: 0
-  usesSprockets: 1
+  usesSprockets: 0
   baseSprocketCost: 100
   sprocketCostPerLevel: 100
   progressiveUnlocks: []

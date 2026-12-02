@@ -124,26 +124,13 @@ public class CoinPickup : MonoBehaviour
         if (_coinData == null)
             RefreshCoinData();
 
-        // Calculate final value
+        // Same value rules for a drive-over and a compadre delivery:
+        // coin type value + Raw Coin Value + compadre boost, then Double Value.
         int baseValue = _coinData?.baseValue ?? 1;
-        int finalValue = baseValue;
-
-        if (bonusFlatValue > 0)
-            finalValue += bonusFlatValue;
-
         var mgr = RacingSkillTreeManager.Instance;
-        if (mgr != null)
-        {
-            // Add skill bonus
-            int baseAdd = mgr.GetCoinBaseAdd();
-            if (baseAdd > 0)
-                finalValue += baseAdd;
-
-            // Double chance
-            float dblChance = mgr.GetCoinDoubleChance();
-            if (dblChance > 0f && UnityEngine.Random.value < dblChance)
-                finalValue *= 2;
-        }
+        int finalValue = mgr != null
+            ? mgr.ResolvePickupCoinValue(baseValue, bonusFlatValue)
+            : baseValue + Mathf.Max(0, bonusFlatValue);
 
         // Get spawn position for effects
         Vector3 spawnPos = transform.position;

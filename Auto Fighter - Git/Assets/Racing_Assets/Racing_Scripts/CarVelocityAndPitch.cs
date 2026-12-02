@@ -31,10 +31,14 @@ public class CarVelocityAndPitch : MonoBehaviour
     public float idlePitch = 1f;
    
     [Header("Speed → Pitch")]
-    [Tooltip("Speed (m/s) mapped to max pitch. Use CarController.EffectiveMaxSpeed or your desired top speed.")]
+    [Tooltip("Fallback top speed (m/s) used only when the car has no default cap yet. Pitch otherwise follows the car's default max speed.")]
     public float speedForMaxPitch = 30f;
     [Tooltip("Optional curve for non-linear pitch mapping")]
     public AnimationCurve pitchCurve = AnimationCurve.Linear(0f, 0f, 1f, 1f);
+
+    [Header("Boosted pitch")]
+    [Tooltip("At a boosted speed cap, drive pitch reaches this multiple of Drive Max Pitch. 1.15 is only a little higher than normal top speed.")]
+    [Range(1f, 1.45f)] public float boostedMaxPitchMultiplier = 1.15f;
 
     [Header("Crossfade")]
     [Tooltip("Time (seconds) to crossfade volumes")]
@@ -111,8 +115,13 @@ public class CarVelocityAndPitch : MonoBehaviour
 
         float speed = car != null ? car.CurrentSpeed : 0f;
 
-        // Normalize speed to 0..1 using speedForMaxPitch
-        float norm = (speedForMaxPitch > 0f) ? Mathf.Clamp01(speed / speedForMaxPitch) : 0f;
+        // 1 = current default top speed (upgrades included, boosts not). Pitch and the
+        // idle/drive blend follow that ratio, so retuning max speed does not retune the SFX.
+        float reference = speedForMaxPitch;
+        if (car != null && car.DefaultSurfaceMaxSpeed > 0.5f)
+            reference = car.DefaultSurfaceMaxSpeed;
+        float ratio = reference > 0.01f ? speed / reference : 0f;
+        float norm = Mathf.Clamp01(ratio);
         float blend = Mathf.Clamp01(blendCurve.Evaluate(norm));
 
         // targets
@@ -137,9 +146,19 @@ public class CarVelocityAndPitch : MonoBehaviour
             _b.volume = _curIdleVol;
         }
 
-        // Pitch for driving source (drive pitch maps with curve)
+        // Pitch for driving source. Full Drive Max Pitch is normal top speed.
+        // Past that, a boost only lifts pitch a little further, up to the boosted cap.
         float pitchT = Mathf.Clamp01(pitchCurve.Evaluate(norm));
         float drivePitch = Mathf.Lerp(driveMinPitch, driveMaxPitch, pitchT);
+        if (ratio > 1f && car != null)
+        {
+            // Extra pitch is a fraction of the default cap, so a modest boost lifts the engine
+            // a little and a much higher cap does not send the pitch through the roof.
+            float headroom = reference * Mathf.Max(0.08f, boostedMaxPitchMultiplier - 1f);
+            float over = Mathf.Clamp01((speed - reference) / headroom);
+            float ceiling = driveMaxPitch * Mathf.Max(1f, boostedMaxPitchMultiplier);
+            drivePitch = Mathf.Lerp(driveMaxPitch, ceiling, over);
+        }
 
         // apply pitch: only on the clip(s) that are driving (if both clips are same, apply both)
         if (_a.clip == driveClip) _a.pitch = drivePitch;

@@ -16,7 +16,7 @@ MonoBehaviour:
   displayName: Fuel Canisters
   description: Allows Fuel Canisters to spawn, recovering 15 Fuel. 5% initial Chance.
   maxLevel: 1
-  baseCost: 50
+  baseCost: 200
   costPerLevel: 0
   mode: 1
   baseValue: 1

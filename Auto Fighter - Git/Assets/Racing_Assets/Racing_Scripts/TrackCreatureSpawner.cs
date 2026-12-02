@@ -179,14 +179,16 @@ public class TrackCreatureSpawner : MonoBehaviour, ITrackSpawnQueueSource
         if (_path.Count < 2 || playerTransform == null || !HasAnyValidCreatureType())
             return;
 
+        float playerDist = GetPlayerDistance();
+        DespawnBehind(playerDist);
+
         if (_queueState.IsControlled)
         {
-            DespawnBehind(GetPlayerDistance());
             _updateTimer += Time.deltaTime;
             if (_updateTimer >= updateInterval)
             {
                 _updateTimer = 0f;
-                StreamHillCreatures(GetPlayerDistance());
+                StreamHillCreatures(playerDist);
                 _queueState.TrySubmit(this);
             }
             return;
@@ -199,7 +201,7 @@ public class TrackCreatureSpawner : MonoBehaviour, ITrackSpawnQueueSource
         if (_updateTimer < updateInterval) return;
 
         _updateTimer = 0f;
-        StreamHillCreatures(GetPlayerDistance());
+        StreamHillCreatures(playerDist);
         StreamCreatures();
     }
 
@@ -212,6 +214,9 @@ public class TrackCreatureSpawner : MonoBehaviour, ITrackSpawnQueueSource
     /// </summary>
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
 
@@ -259,6 +264,14 @@ public class TrackCreatureSpawner : MonoBehaviour, ITrackSpawnQueueSource
     /// Get total track length.
     /// </summary>
     public float GetTotalLength() => _totalLength;
+
+    /// <summary>Player progress along the current track, 0–1. 0 when the path is not ready.</summary>
+    public float GetPlayerNormalizedProgress()
+    {
+        if (_totalLength <= 1e-4f)
+            return 0f;
+        return Mathf.Clamp01(GetPlayerDistance() / _totalLength);
+    }
 
     /// <summary>
     /// Get track generator reference.
@@ -399,9 +412,9 @@ public class TrackCreatureSpawner : MonoBehaviour, ITrackSpawnQueueSource
                     dist = tc.DistanceAlongTrack;
             }
 
-            bool behind = dist < playerDist - despawnBehindDistance;
-
-            if (behind || kvp.Value == null)
+            if (kvp.Value == null ||
+                VoidWallWorldCull.HasWorldPassedDeathPoint(kvp.Value.transform.position) ||
+                VoidWallWorldCull.ShouldDespawnAlong(dist, playerDist, despawnBehindDistance))
                 _toRemove.Add(kvp.Key);
         }
 
@@ -424,7 +437,9 @@ public class TrackCreatureSpawner : MonoBehaviour, ITrackSpawnQueueSource
                     dist = tc.DistanceAlongTrack;
             }
 
-            if (dist < playerDist - despawnBehindDistance || kvp.Value == null)
+            if (kvp.Value == null ||
+                VoidWallWorldCull.HasWorldPassedDeathPoint(kvp.Value.transform.position) ||
+                VoidWallWorldCull.ShouldDespawnAlong(dist, playerDist, despawnBehindDistance))
                 _toRemove.Add(kvp.Key);
         }
 

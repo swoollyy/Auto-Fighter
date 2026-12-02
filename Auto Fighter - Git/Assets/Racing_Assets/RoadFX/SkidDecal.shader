@@ -24,6 +24,7 @@ Shader "Custom/URP/SkidDecal_Lit"
             Blend SrcAlpha OneMinusSrcAlpha
             ZWrite Off
             Cull Off
+            Offset -1, -1
 
             HLSLPROGRAM
             #pragma vertex vert
@@ -49,6 +50,7 @@ Shader "Custom/URP/SkidDecal_Lit"
                 float4 positionOS : POSITION;
                 float3 normalOS   : NORMAL;
                 float2 uv         : TEXCOORD0;
+                float4 color      : COLOR;
             };
 
             struct Varyings
@@ -58,6 +60,7 @@ Shader "Custom/URP/SkidDecal_Lit"
                 float3 positionWS : TEXCOORD1;
                 float3 normalWS   : TEXCOORD2;
                 float  fogCoord   : TEXCOORD3;
+                float4 color      : TEXCOORD4;
             };
 
             Varyings vert (Attributes IN)
@@ -72,13 +75,16 @@ Shader "Custom/URP/SkidDecal_Lit"
                 OUT.normalWS   = nrmInputs.normalWS;
                 OUT.uv         = TRANSFORM_TEX(IN.uv, _MainTex);
                 OUT.fogCoord   = ComputeFogFactor(OUT.positionCS.z);
+                OUT.color      = IN.color;
 
                 return OUT;
             }
 
             half4 frag (Varyings IN) : SV_Target
             {
-                half4 tex = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, IN.uv);
+                // Lod 0 keeps the sample on the solid middle of the stamp.
+                // Mips would blur in the transparent ends and break the line into patches.
+                half4 tex = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, IN.uv, 0);
                 half3 albedo = tex.rgb * _Color.rgb;
 
                 // Simple lit shading (stable for decals)
@@ -88,7 +94,7 @@ Shader "Custom/URP/SkidDecal_Lit"
 
                 half3 litColor = albedo * (mainLight.color * ndl + 0.25h);
 
-                half alpha = tex.a * _Color.a * _Alpha;
+                half alpha = tex.a * _Color.a * _Alpha * IN.color.a;
 
                 half4 color = half4(litColor, alpha);
                 color.rgb = MixFog(color.rgb, IN.fogCoord);

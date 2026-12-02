@@ -35,7 +35,7 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 0.4, y: 0.4, z: 0.4}
+  m_LocalScale: {x: 0.7, y: 0.7, z: 0.7}
   m_ConstrainProportionsScale: 1
   m_Children:
   - {fileID: 7127820065994800289}
@@ -203,22 +203,33 @@ MonoBehaviour:
   useRandomWaitAtEnd: 1
   waitAtEndRange: {x: 0.8, y: 1.75}
   trackGenerator: {fileID: 0}
+  alignRotationToTrack: 1
   randomizePathLength: 1
   minPathFraction: 0.404
   maxPathFraction: 1
+  minTravelSpan: 0.75
   keepPathFlatAndTrimOnElevation: 1
   maxAllowedPathElevationDelta: 0.15
   endpointTrimIterations: 10
+  previewPathSegments: 24
+  previewUpdateEveryFrame: 1
+  pathPreviewHideBeforeEndDistance: 0.35
+  pathPreviewYOffset: 0.05
+  travelAlignRotationSpeed: 16
   enableScreenShake: 1
-  moveShakeIntensity: 0.09
-  moveShakeFrequency: 5
-  waitShakeIntensity: 0.04
-  waitShakeFrequency: 3
-  snapShakeIntensity: 0.15
-  snapShakeFrequency: 10
-  shakeMaxDistance: 14
-  shakeFullIntensityDistance: 3
+  moveShakeIntensity: 0.28
+  moveShakeFrequency: 18
+  waitShakeIntensity: 0.24
+  waitShakeFrequency: 12
+  snapShakeIntensity: 0.4
+  snapShakeFrequency: 32
+  snapShakeHold: 0.1
+  shakeMaxDistance: 22
+  shakeFullIntensityDistance: 4.5
   obstacleMass: 12
+  enableCrossTrackRam: 1
+  crossRamImpactSeverityScale: 1.35
+  crossRamMinEffectiveSpeed: 7
   enableNonPathLossObstacleBump: 1
   nonPathLossUpVelocityChange: 3.5
   nonPathLossBumpSpeedRef: 10

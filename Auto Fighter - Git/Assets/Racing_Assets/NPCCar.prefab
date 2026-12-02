@@ -36,6 +36,7 @@ Transform:
   m_ConstrainProportionsScale: 1
   m_Children:
   - {fileID: 6972445036149711971}
+  - {fileID: 957875074643918113}
   m_Father: {fileID: 8096117506659213215}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!33 &8189141489433016341
@@ -53,7 +54,7 @@ MeshRenderer:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 4549579877093014160}
-  m_Enabled: 1
+  m_Enabled: 0
   m_CastShadows: 1
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
@@ -107,8 +108,8 @@ BoxCollider:
   m_ProvidesContacts: 0
   m_Enabled: 1
   serializedVersion: 3
-  m_Size: {x: 0.8, y: 0.8, z: 1}
-  m_Center: {x: 0, y: 0, z: 0}
+  m_Size: {x: 1.07, y: 0.8, z: 1.8}
+  m_Center: {x: 0, y: 0, z: -0.11}
 --- !u!114 &9137398506818108145
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -186,7 +187,7 @@ MonoBehaviour:
   trackLookAhead: 2
   speed: 3
   randomizeSpeed: 1
-  speedRange: {x: 4, y: 9}
+  speedRange: {x: 15, y: 22}
   slowDownWhileAvoiding: 1
   avoidingSpeedMultiplier: 1
   roadLayer:
@@ -199,14 +200,14 @@ MonoBehaviour:
   raycastDownDistance: 20
   groundClearance: 0.02
   validateMovementOnDriveable: 0
-  baseTurnRateDegPerSec: 270
-  minTurnRateDegPerSec: 100
-  turnRateFalloffSpeed: 11.4
+  baseTurnRateDegPerSec: 340
+  minTurnRateDegPerSec: 130
+  turnRateFalloffSpeed: 6
   accelerationRate: 8
   decelerationRate: 16
   steeringSmoothTime: 0.3
   speedSmoothTime: 0.09
-  alignmentTime: 0.34
+  alignmentTime: 0.27
   headingErrorForFullSteerDeg: 50
   steeringDeadZoneDeg: 2.5
   steeringDamping: 0.28
@@ -215,32 +216,32 @@ MonoBehaviour:
   obstacleDetectionLayers:
     serializedVersion: 2
     m_Bits: 13371521
-  scanRange: 5
+  scanRange: 8
   pathHalfWidth: 3
   scanRayCount: 20
-  scanFanAngleDeg: 80
-  forwardThreatConeHalfAngleDeg: 17.8
+  scanFanAngleDeg: 60
+  forwardThreatConeHalfAngleDeg: 11.6
   forwardThreatConeDangerBoostMultiplier: 1.9
-  postDodgeThreatConeBoostDuration: 0.86
+  postDodgeThreatConeBoostDuration: 0.29
   widenForwardThreatConeWhileAvoiding: 1
   rayHeight: 0
   rayForwardOffset: 0.4
-  hitboxClearance: 5
+  hitboxClearance: 0.9
   avoidanceOverlapRadiusMultiplier: 0.4
   reactionTime: 0.7
-  framesToCommitAvoid: 1
+  framesToCommitAvoid: 2
   avoidSteerWeight: 0.85
   dodgeHeadingSlewDegPerSec: 45
   preCommitSteerBlend: 0
-  framesForwardClearToExit: 6
+  framesForwardClearToExit: 2
   exitWhenTrackAheadClear: 1
   trackAheadClearCheckDistance: 3
-  framesTrackAheadClearToExit: 4
-  sideNudgeMaxDistance: 5
-  minAvoidTimeBeforeExit: 0.25
+  framesTrackAheadClearToExit: 2
+  sideNudgeMaxDistance: 2
+  minAvoidTimeBeforeExit: 0.07
   obstacleAheadBlocksExitDistance: 0.5
   obstacleBehindRequiredForExit: 0.25
-  recoveryMinDuration: 0.2
+  recoveryMinDuration: 0.13
   recoveryClearFramesToExit: 2
   recoveryHeadingErrorDeg: 3
   recoveryLaneHoldSteerBlend: 0.45
@@ -279,8 +280,8 @@ MonoBehaviour:
   crashVFXLifetime: 5
   destroyAfterCrash: 1
   destroyDelay: 5
-  engineClip: {fileID: 0}
-  engineVolume: 0.361
+  engineClip: {fileID: 8300000, guid: 6cdec8850c7ea9242abc536c697deca4, type: 3}
+  engineVolume: 0.29
   enginePitchMin: 0.16
   enginePitchMax: 3.68
   enableSurfaceEffects: 1
@@ -450,3 +451,77 @@ Transform:
   - {fileID: 786201362755309980}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1001 &4923403980426631922
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 786201362755309980}
+    m_Modifications:
+    - target: {fileID: 4779356280512544105, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_Name
+      value: car
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalScale.x
+      value: 0.2463518
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalScale.y
+      value: 0.24635178
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalScale.z
+      value: 0.24635178
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 0.06
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: -0.26
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: 0.07
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 0.7068514
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0.019003388
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: 0.7068514
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: -0.019003388
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 3.08
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 90
+      objectReference: {fileID: 0}
+    - target: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+--- !u!4 &957875074643918113 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 5267100070327298003, guid: 5c96ea7e6c7da9e4cab9399bae69fa42, type: 3}
+  m_PrefabInstance: {fileID: 4923403980426631922}
+  m_PrefabAsset: {fileID: 0}

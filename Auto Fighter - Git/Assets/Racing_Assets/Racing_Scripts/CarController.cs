@@ -33,7 +33,7 @@ public class CarController : MonoBehaviour
     private CarAirTrickConfig _airTrickConfig;
     private CarCrashMashConfig _crashMashConfig;
     private CarVFXAudioConfig _vfxAudioConfig;
-
+        
     [Header("Base Movement (on Default surface)")]
     private bool testAlwaysAccelerate;
     private float baseAcceleration;
@@ -51,6 +51,8 @@ public class CarController : MonoBehaviour
 
     // Reference to forcefield for protection checks
     private CarForcefield _forcefield;
+    // Captured at the end of FixedUpdate, before the solver stops or bounces the car.
+    private Vector3 _velocityBeforePhysics;
 
     [Header("Ramp / Airborne Speed Preservation")]
     private bool skipSpeedClampWhileAirborne;
@@ -70,6 +72,14 @@ public class CarController : MonoBehaviour
     private float landingSlipCarryFraction;
     private float landingSlipMaxAlignDegrees;
     private float landingSlipLateralKeep;
+    private bool enableLandingStickFlatten;
+    private float landingStickSeconds;
+    private float preLandAlignDistance;
+    private float preLandAlignSpeed;
+    private float flattenInsteadOfCrashUpDotMin;
+    private float _landingStickUntil;
+    private Vector3 _landingStickNormal = Vector3.up;
+    private bool _landingStickHasContact;
     private float _landingSlipStraightenLeft;
     private float _landingSlipStraightenDuration;
     private Vector3 _landingSlipStartDir = Vector3.forward;
@@ -489,6 +499,7 @@ public class CarController : MonoBehaviour
     [Header("Drift Glide (Ice Feel)")]
     private bool allowDriftGlideWithoutSteer;
     private float driftGlideDecayPerSecond;
+    private float driftCoastFacingAlignPerSecond;
     private float driftLandingFeelBlendSeconds;
 
     /// <summary>
@@ -517,6 +528,10 @@ public class CarController : MonoBehaviour
 
     private float _lastRawSteerValue;
     private int _driftCurrentSteerSign = 0;
+    /// <summary>-1..1 eased drift direction. Opposite and fresh turns catch up slowly so the slide does not snap.</summary>
+    private float _driftSignedTurn;
+    /// <summary>Stick returned to center during a live drift. The next steer rebuilds charge from empty.</summary>
+    private bool _driftCoastedSinceSteer;
     private float _driftFlipBlockUntil = 0f;
     private float _driftSteerFlipPendingTimer = 0f;
 
@@ -552,10 +567,21 @@ public class CarController : MonoBehaviour
     private const float MixedSurfaceLipNormalMinY = 0.88f;
     /// <summary>Flat boost pads below this normal.y are treated as near-horizontal (ignore for drive normals).</summary>
     private const float FlatBoostNormalMinY = 0.92f;
+    /// <summary>Leaving a surface faster than this along the contact normal is takeoff, not a landing bounce.</summary>
+    private const float LaunchAwayAlongNormal = 1.25f;
+    /// <summary>World-up speed that still counts as rising off a ramp when a lip clip looks like contact.</summary>
+    private const float LaunchUpSpeed = 2.25f;
+    /// <summary>Max leftover boost-ramp pop to peel at takeoff (m/s). Full along-normal strip zeros jumps.</summary>
+    private const float BoostRampTakeoffPopMaxStrip = 3.5f;
     /// <summary>Contact points within this height are “same deck” when choosing a mountable plane.</summary>
     private const float GroundNormalHeightTieBand = 0.08f;
     /// <summary>Only strip into-face dig on surfaces steeper than this (normal.y below).</summary>
     private const float MountAssistMaxNormalY = 0.90f;
+    /// <summary>
+    /// Road chunk seams / terrain lips hit with a sideways normal. Below this, do not landing-stick
+    /// (that strips travel) — slide off the feature instead.
+    /// </summary>
+    private const float DriveSurfaceStickMinNormalY = 0.7f;
 
     /// <summary>True when HP-death tumble uses grass-like slowdown (global ray or heavy grass sample fallback).</summary>
     private bool _hpDeathGrassEffectActive;
@@ -947,6 +973,9 @@ public class CarController : MonoBehaviour
     private float _shakeAmp;
     private float _shakeFreq;
     private float _shakeBlendAmp;
+    private float _shakeHoldAmp;
+    private float _shakeHoldFreq;
+    private float _shakeHoldUntil;
     private Vector3 _lastAppliedShakeOffset = Vector3.zero;
     private float _iceSteerCharge01 = 0f;
     private int _iceSteerSign = 0;
@@ -967,6 +996,7 @@ public class CarController : MonoBehaviour
     /// <summary>Previous-frame smoothed normal — used to detect ramp/elevation steepening for velocity remap.</summary>
     private Vector3 _prevSmoothedGroundNormal = Vector3.up;
     private bool _deathVfxPlayed = false;
+    private bool _resultsWreckActive = false;
 
     public event Action OnBoostStarted;
     public event Action OnBoostEnded;
@@ -1004,7 +1034,31 @@ public class CarController : MonoBehaviour
     public bool IsAirborneForTricks => _airborneForTricks;
     public bool IsInAirTrickMode => IsAirTricksHeld;
 
+    /// <summary>
+    /// True while a trick owns the body's rotation (stick held or a flip/spin still coasting).
+    /// Visual air pitch stays out of the way until this clears.
+    /// </summary>
+    public bool IsAirTrickControllingRotation
+    {
+        get
+        {
+            if (!_airborneForTricks || !enableAirTricks)
+                return false;
+            if (_trickStickActive)
+                return true;
+
+            const float residualSpinDegPerSec = 35f;
+            return Mathf.Abs(_trickPitchAngularVel) > residualSpinDegPerSec
+                || Mathf.Abs(_trickYawAngularVel) > residualSpinDegPerSec
+                || Mathf.Abs(_trickRollAngularVel) > residualSpinDegPerSec
+                || Mathf.Abs(_smoothedTrickPitch) > 0.08f
+                || Mathf.Abs(_smoothedTrickHoriz) > 0.08f;
+        }
+    }
+
     private bool _airborneForTricks;
+    private float _airborneUngroundedTime;
+    private float _groundedWhileTrickingTime;
 
     // Drift-held boost runtime (sticky while drift stays held; only brake-cancel or release clears it)
     private float _driftHoldTimeSeconds;        // banks while drifting; gain rate scales with steer strength, never drains from easing off
@@ -1119,8 +1173,14 @@ public class CarController : MonoBehaviour
     private Quaternion _initialRotation;
     private bool _isReorienting;
     private float _reorientElapsed;
+    private float _reorientDurationThis = 0.8f;
     private Quaternion _reorientStartRot;
     private Quaternion _reorientTargetRot;
+    /// <summary>
+    /// Last grounded/upright travel heading. Crash reorient uses this instead of the
+    /// current nose, which points backward after a pitch onto the hood.
+    /// </summary>
+    private Vector3 _lastUprightDriveHeading = Vector3.forward;
     private float _postCrashRecoveryUntil;
     private const float PostCrashRecoverySeconds = 0.85f;
     /// <summary>Planar crawl cap right after upright — SoftClamp-to-road-cap preserved near-top-speed and felt like a boost.</summary>
@@ -1152,6 +1212,8 @@ public class CarController : MonoBehaviour
     private bool _wasOnBoostSurface;                 // for boost-pad popup edge detection
     private float _nextBoostPadPopupTime;            // re-trigger guard for boost-pad popup
     private const float BOOST_PAD_POPUP_COOLDOWN = 0.5f;
+    /// <summary>Speed cap latched when a ramp/pad is entered during another boost. Slightly above that boost.</summary>
+    private float _surfaceStackCeiling;
     /// <summary>Brief hold after last boost/ramp sample so edge flicker cannot slam the speed cap / kill climb.</summary>
     private float _boostSurfaceHoldUntil;
     private const float BoostSurfaceHoldSeconds = 0.18f;
@@ -1170,7 +1232,7 @@ public class CarController : MonoBehaviour
     private bool _wasAffectedByIce;                  // for ice-path popup edge detection
     private float _nextIcePathPopupTime;             // re-trigger guard for ice-path popup
     private const float ICE_PATH_POPUP_COOLDOWN = 0.5f;
-
+        
     [Header("Boost Pad Screen Bloom (boost pads / ramps only)")]
     [Tooltip("When entering a boost pad/ramp, pulse the screen bloom (same post-FX system used for close-call misses). Does NOT apply to drift boost.")]
     [SerializeField] private bool boostPadBloomBurst = true;
@@ -1178,6 +1240,70 @@ public class CarController : MonoBehaviour
     [SerializeField, Min(0.01f)] private float boostPadBloomFadeIn = 0.06f;
     [SerializeField, Min(0.01f)] private float boostPadBloomFadeOut = 0.4f;
     private ForcefieldPostFXController _boostPadPostFX;
+                        
+    [Header("Speed Lens")]      
+    [Tooltip("Volume Lens Distortion intensity at max speed, -1 to 1. This exact number is written to the Volume when you are at top speed. Negative stretches the edges out. Lerps from 0 up to this value, and back toward 0 as you slow down.")]
+    [SerializeField, Range(-1f, 1f)] private float speedLensAtMax = -0.25f;
+    [SerializeField, Min(0.01f)] private float speedLensRisePerSecond = .8f;
+    [Tooltip("How quickly the speed lens can leave max speed. The fade eases to a stop instead of holding this rate until it hits the new speed and halting.")]
+    [SerializeField, Min(0.01f)] private float speedLensFallPerSecond = 1.4f;
+
+    [Header("Boost Lens Flare")]
+    [Tooltip("Volume lens intensity (-1 to 1) while a boost, ramp, pad, drift boost, landing boost, or close-call boost is active. The Volume gets exactly this number at full boost. Eases in when the boost starts and back to the speed lens when it ends.")]
+    [SerializeField, Range(-1f, 1f)] private float boostLensFlare = -0.75f;
+    [SerializeField, Min(0.01f)] private float boostLensEaseIn = 1.2f;
+    [Tooltip("Normal boost-lens return is 2.5 seconds. Crash and an empty tank use 1.25.")]
+    [SerializeField, Min(0.01f)] private float boostLensEaseOut = 2.5f;
+
+    [Header("Lens Debug (read only, play mode)")]
+    [Tooltip("0..1 how far into the speed lens you are. 1 = Speed Lens At Max is fully applied.")]
+    [SerializeField] private float debugSpeed01;
+    [Tooltip("0..1 how far into the boost flare you are.")]
+    [SerializeField] private float debugBoost01;
+    [Tooltip("The intensity this car sends to the Volume this frame.")]
+    [SerializeField] private float debugLensToVolume;
+    [Tooltip("Show speed, lens sent, and the lens URP actually renders with, in the top-left of the Game view.")]
+    [SerializeField] private bool showLensDebugOverlay = true;
+
+    [Header("Fuel Focus Test")]
+    [Tooltip("One switch. On: hide HP, no low-HP engine sputter, no HP canisters, and obstacle hits launch the prop into a short hop that explodes when it lands. The car stays upright and keeps going, just slower. Off: original HP and crash.")]
+    [SerializeField] private bool fuelFocusSoftCrash = true;
+    [Tooltip("Played when a soft crash destroys an obstacle. Assign DestroyVFX.")]
+    [SerializeField] private GameObject softCrashDestroyVfx;
+    [Tooltip("Fraction of speed kept on a light hit. 1 = no slowdown.")]
+    [SerializeField, Range(0f, 1f)] private float softCrashSpeedKeepAtLightHit = 0.45f;
+    [Tooltip("Fraction of speed kept on a max-severity hit. The car still continues through.")]
+    [SerializeField, Range(0f, 1f)] private float softCrashSpeedKeepAtHeavyHit = 0.08f;
+    [Tooltip("After a heavy hit, held accelerate takes this long to climb back to full. Light hits use a shorter ramp so they are not erased instantly.")]
+    [SerializeField, Min(0.05f)] private float softCrashAccelRampSeconds = 0.55f;
+    [Tooltip("Extra shove along the pre-hit travel direction, in meters per second. Same direction a soft crash keeps.")]
+    [SerializeField, Min(0f)] private float fallingTreePushSpeed = 14.5f;
+    [Tooltip("How long throttle stays dead after a falling-trunk hit. Longer than a normal soft crash, so the void wall closes in.")]
+    [SerializeField, Min(0.05f)] private float fallingTreeSoftCrashRampSeconds = 1.25f;
+    /// <summary>1 = full throttle. Set to 0 on a soft crash and ramped back up.</summary>
+    private float _softCrashAccel01 = 1f;
+    private float _softCrashRampDuration;
+    private float _fallingTreeSlideUntil;
+    private Vector3 _fallingTreeSlideVelocity;
+    private int _fallingTreeReactedId;
+    private RacingObstacle _fallingTreeBounceTarget;
+    private float _beastStrikeLaunchUntil;
+    private Vector3 _beastStrikePlanar;
+    private float _debugPlanarSpeed;
+    private float _debugSpeedCap;
+    private ForcefieldPostFXController[] _allLensFx;
+    private float _speedLens01;
+    private float _speedLensFallVel;
+    /// <summary>Smoothed speed / max speed, 0..1. Camera uses this for top-speed FOV and boost lines.</summary>
+    public float SpeedToMax01 => _speedLens01;
+    private float _boostLens01;
+    private bool _boostLensFadingOut;
+    private float _boostLensFadeFrom;
+    private float _boostLensFadeElapsed;
+    private float _boostLensFadeDuration;
+    private bool _boostLensKillFast;
+    private bool _lensFlareLogged;
+    private bool _lensFullLogged;
     private float _currentBoostAccel;
     private float _currentBoostMaxSpeed;
     private bool _currentBoostDuringCrash;
@@ -1185,6 +1311,9 @@ public class CarController : MonoBehaviour
 
     // Runtime ice state
     private bool _onIceSurface;
+    /// <summary>While on ice, speed cap will not fall below the fastest speed already reached.</summary>
+    private bool _iceMomentumHold;
+    private float _iceMomentumFloor;
     private float _iceDynamicFrictionTarget = 1f;
     private float _iceStaticFrictionTarget = 1f;
     private float _iceHandlingTarget = 1f;
@@ -1227,6 +1356,8 @@ public class CarController : MonoBehaviour
     private float currentDrag;
 
     private bool _crashKilledDriftHeldBoost = false;
+    /// <summary>Soft crash ended the drift. Ignore a still-held button until it is released.</summary>
+    private bool _softCrashBlockDriftUntilRelease;
 
     private float effectiveAcceleration;
     private float effectiveMaxSpeed;
@@ -1328,13 +1459,17 @@ public class CarController : MonoBehaviour
     }
 
     private readonly Dictionary<int, CloseCallTrack> _closeCallTracking = new Dictionary<int, CloseCallTrack>();
+    private readonly HashSet<int> _closeCallRootsInside = new HashSet<int>(32);
+    private readonly List<int> _closeCallKeyScratch = new List<int>(32);
+    private readonly Collider[] _closeCallOverlap = new Collider[96];
 
     // NEW: record roots we actually crashed into recently so they never award a near-miss
     private readonly Dictionary<int, float> _recentCrashRootTime = new Dictionary<int, float>();
+    private readonly Dictionary<int, float> _obstacleQuestCrashTime = new Dictionary<int, float>();
+    private float _obstacleQuestAnonymousTime;
 
-    // NEW helper to limit overlap sphere frequency (cheap throttle)
-    private float _lastCloseCallSweep = 0f;
-    private float _closeCallSweepInterval = 0.18f;
+    private Vector3 _closeCallSweepFrom;
+    private bool _closeCallSweepFromValid;
 
     [Header("Close-Call vs Crash (from CarCrashMashConfig)")]
     private float closeCallAfterCrashBlockTime;
@@ -1459,6 +1594,11 @@ public class CarController : MonoBehaviour
             landingSlipCarryFraction = _landingConfig.LandingSlipCarryFraction;
             landingSlipMaxAlignDegrees = _landingConfig.LandingSlipMaxAlignDegrees;
             landingSlipLateralKeep = _landingConfig.LandingSlipLateralKeep;
+            enableLandingStickFlatten = _landingConfig.EnableLandingStickFlatten;
+            landingStickSeconds = _landingConfig.LandingStickSeconds;
+            preLandAlignDistance = _landingConfig.PreLandAlignDistance;
+            preLandAlignSpeed = _landingConfig.PreLandAlignSpeed;
+            flattenInsteadOfCrashUpDotMin = _landingConfig.FlattenInsteadOfCrashUpDotMin;
             enableBadLandingCrash = _landingConfig.EnableBadLandingCrash;
             badLandingMinAirborneSeconds = _landingConfig.BadLandingMinAirborneSeconds;
             badLandingUpAlignDotMin = _landingConfig.BadLandingUpAlignDotMin;
@@ -1480,6 +1620,11 @@ public class CarController : MonoBehaviour
             enableLandingSlipStraighten = true; landingSlipStraightenDuration = 0.3f;
             landingSlipCarryFraction = 0f;
             landingSlipMaxAlignDegrees = 28f; landingSlipLateralKeep = 0.75f;
+            enableLandingStickFlatten = true;
+            landingStickSeconds = 0.1f;
+            preLandAlignDistance = 4.5f;
+            preLandAlignSpeed = 9f;
+            flattenInsteadOfCrashUpDotMin = 0.25f;
             enableBadLandingCrash = true;
             badLandingMinAirborneSeconds = 0.2f;
             badLandingUpAlignDotMin = 0.88f;
@@ -1524,6 +1669,7 @@ public class CarController : MonoBehaviour
             steerFlipRebuildDelay = _driftConfig.SteerFlipRebuildDelay;
             allowDriftGlideWithoutSteer = _driftConfig.AllowDriftGlideWithoutSteer;
             driftGlideDecayPerSecond = _driftConfig.DriftGlideDecayPerSecond;
+            driftCoastFacingAlignPerSecond = _driftConfig.DriftCoastFacingAlignPerSecond;
             driftLandingFeelBlendSeconds = _driftConfig.DriftLandingFeelBlendSeconds;
             closeCallBoostBaseDuration = _driftConfig.CloseCallBoostBaseDuration;
             closeCallBoostForce = _driftConfig.CloseCallBoostForce;
@@ -1558,6 +1704,7 @@ public class CarController : MonoBehaviour
             driftNeutralDrainRate = 2.6f; driftNeutralFullResetDelay = 3.65f; resetDriftChargeOnSteerFlip = true;
             steerFlipRetainedCharge = 0.055f; steerFlipThreshold = 0.15f; minChargeForFlipReset = 0f;
             steerFlipGraceSeconds = 0.22f; steerFlipRebuildDelay = 0.1f; allowDriftGlideWithoutSteer = true; driftGlideDecayPerSecond = 0.15f;
+            driftCoastFacingAlignPerSecond = 4.5f;
             driftLandingFeelBlendSeconds = 0.38f;
             closeCallBoostBaseDuration = 0.9f; closeCallBoostForce = 9f; closeCallBoostForceMode = ForceMode.VelocityChange;
             closeCallBoostMaxSpeedMult = 1.3f; enableCloseCallNearMisses = true; closeCallDistance = 0.45f;
@@ -1736,7 +1883,7 @@ public class CarController : MonoBehaviour
         {
             enableRampAlignment = true; groundAlignSpeed = 10f; airAlignSpeed = 6f;
             groundNormalCastRadius = 0.35f; groundNormalCheckDistance = 1.23f;
-            landingPredictDistance = 2.75f; landingAlignStartDistance = 1.97f;
+            landingPredictDistance = 4.5f; landingAlignStartDistance = 3.25f;
             steepAlignSpeedMultiplier = 2.1f;
             steepAlignMinAngle = 12f;
             rampVelocityRemapStrength = 0.72f;
@@ -2020,6 +2167,9 @@ public class CarController : MonoBehaviour
 
         Instance = this;
 
+        if (GetComponent<GrappleHook>() == null)
+            gameObject.AddComponent<GrappleHook>();
+
         if (cameraShakeTarget == null)
             cameraShakeTarget = Camera.main != null ? Camera.main.transform : null;
 
@@ -2043,6 +2193,7 @@ public class CarController : MonoBehaviour
         Vector3 flatForward = new Vector3(transform.forward.x, 0f, transform.forward.z).normalized;
         if (flatForward.sqrMagnitude > 0.0001f)
             transform.rotation = Quaternion.LookRotation(flatForward, Vector3.up);
+        _lastUprightDriveHeading = flatForward.sqrMagnitude > 0.0001f ? flatForward : Vector3.forward;
 
         if (carCollider != null)
         {
@@ -2051,6 +2202,8 @@ public class CarController : MonoBehaviour
             {
                 _originalDynamicFriction = _carPhysicMaterial.dynamicFriction;
                 _originalStaticFriction = _carPhysicMaterial.staticFriction;
+                _carPhysicMaterial.bounciness = 0f;
+                _carPhysicMaterial.bounceCombine = PhysicMaterialCombine.Minimum;
             }
             else
             {
@@ -2059,7 +2212,7 @@ public class CarController : MonoBehaviour
                 _carPhysicMaterial.dynamicFriction = .18f;
                 _carPhysicMaterial.staticFriction = 0f;
                 _carPhysicMaterial.frictionCombine = PhysicMaterialCombine.Minimum;
-                _carPhysicMaterial.bounceCombine = PhysicMaterialCombine.Average;
+                _carPhysicMaterial.bounceCombine = PhysicMaterialCombine.Minimum;
                 _carPhysicMaterial.bounciness = 0f;
                 carCollider.material = _carPhysicMaterial;
                 _originalDynamicFriction = .18f;
@@ -2095,6 +2248,7 @@ public class CarController : MonoBehaviour
         isOutOfHP = false;
         _unableToDrivePresentationPlayed = false;
         _deathVfxPlayed = false;
+        _resultsWreckActive = false;
         _runEndMashOffered = false;
         _isRunEndMash = false;
         _flipMashActive = false;
@@ -2161,6 +2315,7 @@ public class CarController : MonoBehaviour
     private void OnDisable()
     {
         UnwireManagerEvents();
+        ForcefieldPostFXController.ClearCarLens();
     }
 
     private void Update()
@@ -2180,14 +2335,16 @@ public class CarController : MonoBehaviour
             }
         }
 
-        HandleInput();
+        bool drivingBlocked = DialogueManager.BlocksDrivingInput;
+        if (!drivingBlocked)
+            HandleInput();
 
-        if (IsDrivingGameplayLockedByCrash || IsPostCrashRecoveryDriving)
+        if (!drivingBlocked && (IsDrivingGameplayLockedByCrash || IsPostCrashRecoveryDriving))
         {
             _boostRequested = false;
             ClearBoostOverride();
         }
-        else if (GetBoostDown()
+        else if (!drivingBlocked && GetBoostDown()
                  && Time.time >= _boostBlockedUntil
                  && !isOutOfFuel
                  && !isOutOfHP)
@@ -2195,15 +2352,15 @@ public class CarController : MonoBehaviour
             _boostRequested = true;
         }
 
-        if (!_inCrash && hpRegenPerSecond > 0f && currentHP < maxHP)
+        if (!_inCrash && hpRegenPerSecond > 0f && currentHP < maxHP && !fuelFocusSoftCrash)
         {
             currentHP = Mathf.Min(maxHP, currentHP + hpRegenPerSecond * Time.deltaTime);
         }
 
-        if (currentHP <= 0f && !isOutOfHP)
+        if (!fuelFocusSoftCrash && currentHP <= 0f && !isOutOfHP)
             EnterOutOfHP(1f);
 
-        bool brakeHeldNow = GetBrakeKeyOrTrigger();
+        bool brakeHeldNow = !drivingBlocked && GetBrakeKeyOrTrigger();
         if (brakeHeldNow)
         {
             // Kills button / pad-style boost. Drift-held charge keeps building while braking;
@@ -2222,15 +2379,12 @@ public class CarController : MonoBehaviour
         float dt = Time.fixedDeltaTime;
         var gmEarly = GameManager_Racing.Instance;
         bool runEnded = gmEarly != null && gmEarly.RunEnded;
-        // End-of-run: hard-stop (unchanged UX for results / menu).
-        if (runEnded)
+        // Results stay live: keep the wreck tumbling instead of pinning it in place.
+        if (runEnded || _resultsWreckActive)
         {
-            if (rb != null)
-            {
-                rb.velocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
-            }
             _isReorienting = false;
+            ReleaseHandsOffDrivingPhysics(resetDragToDefaults: true);
+            ClearEndOfRunDrivingState();
             return;
         }
                       
@@ -2260,19 +2414,20 @@ public class CarController : MonoBehaviour
             return;
         }
 
-        // Out of fuel only: coast/slide with player yaw + steer traction (no throttle/boost).
-        // Pitch/roll use real Rigidbody physics (ramps, landings) — do not freeze rotation.
+        // Out of fuel: contacts can tip and nudge the car. Steering and the
+        // upright settle only run while it is still on its wheels.
         // Stay out of this path while _inCrash so a post-fuel hit can still fling.
         if (isOutOfFuel && !_inCrash)
         {
-            // Unlock pitch/roll physics (same hands-off rotation as HP death). Coast path sets drag.
-            ReleaseHandsOffDrivingPhysics(resetDragToDefaults: false);
+            if (rb != null)
+                rb.freezeRotation = false;
+
             if (carCollider != null)
             {
                 SampleGroundAndUpdateMultipliers();
                 RefreshSkillEffects();
                 ApplySkillEffects();
-                ApplyBoostSurfaceForce(true);
+                ApplyBoostSurfaceForce(false);
                 UpdateIcePhysicsTransitions();
             }
             else
@@ -2286,22 +2441,22 @@ public class CarController : MonoBehaviour
             }
 
             ClearEndOfRunDrivingState();
-            bool deadStopped = BlocksSteeringWhenDeadAndStopped();
-            if (!deadStopped)
-            {
-                UpdateSteeringInputFixed();
-                _airborneForTricks = CanUseAirborneControls();
+            UpdateSteeringInputFixed();
+            _airborneForTricks = CanUseAirborneControls();
+            bool upright = CanTurnOutOfFuel();
+            if (upright)
                 HandleSteering();
-                if (rb != null)
-                    rb.MoveRotation(transform.rotation);
-            }
-            else
-            {
-                _rawSteer = 0f;
-                steeringInput = 0f;
-            }
+
+            bool knocked = rb != null && rb.angularVelocity.magnitude > 2.2f;
+            if (upright && !knocked)
+                SettleOutOfFuelOrientation(Time.fixedDeltaTime);
 
             ApplyOutOfFuelCoastAndSteerTraction();
+            // Air arcs, nose pitch, and the landing camera all read this state.
+            // The coast path used to return before it, so a jump froze mid-air.
+            ApplyAirborneGravity(Time.fixedDeltaTime);
+            UpdateLandingSpeedPreservation();
+            HoldBeastStrikeLaunch();
             CheckBoostFlash();
             return;
         }
@@ -2336,8 +2491,10 @@ public class CarController : MonoBehaviour
             UpdateIcePhysicsTransitions();
             ApplyCrashSurfaceResistanceFromCurrentGround();
 
-            // Check if grounded during crash
-            _isGrounded = CheckIfGrounded();
+            // Side-lying poses often fail the 2-point drive grounded check; still count
+            // resting on the road so we can reorient instead of waiting until physics
+            // already stood the car up (which skipped the animation).
+            _isGrounded = CheckIfGrounded() || IsCrashRestingOnGround();
 
             if (_isGrounded)
             {
@@ -2367,6 +2524,28 @@ public class CarController : MonoBehaviour
             // Velocity-only settle could fire mid-air (apex / snag) and leave the car reoriented with no control.
             if (IsCrashFlingSettled())
             {
+                if (IsDeadForMashRecovery)
+                {
+                    _inCrash = false;
+                    if (rb != null)
+                    {
+                        rb.drag = _baseDrag;
+                        rb.angularDrag = _baseAngularDrag;
+                        rb.angularVelocity = Vector3.zero;
+                    }
+                    ForceStopCloseCallEffects();
+                    return;
+                }
+
+                // Only flatten when actually tipped. Upright landings keep the current
+                // heading — do not yaw onto the track.
+                if (NeedsCrashReorientAnimation())
+                {
+                    StartReorientToFlat();
+                    if (!_isReorienting)
+                        return;
+                }
+
                 _inCrash = false;
 
                 if (rb != null)
@@ -2382,16 +2561,11 @@ public class CarController : MonoBehaviour
                 _postBoostTimer = 0f;
                 _activeBoostMaxMult = 1f;
 
-                // Clear centralized speed boosts
                 ClearAllSpeedBoosts();
 
-                // Also clear legacy close call boost flag
                 _closeCallBoosting = false;
                 _currentBoostMaxSpeed = 0f;
-                _closeCallBoosting = false;
 
-                // Wipe pad/ramp state + boosted surface max, then clamp planar speed to road cap
-                // BEFORE upright reorient — otherwise pre-crash boost velocity rides through the whole upright.
                 float boostIgnore = Mathf.Max(PostCrashRecoverySeconds, reorientDuration + PostCrashRecoverySeconds);
                 ClearPostCrashBoostAndSurfaceState(boostIgnore);
                 CancelAllBoostState(boostIgnore);
@@ -2400,22 +2574,12 @@ public class CarController : MonoBehaviour
                 ApplySkillEffects();
                 SoftClampPlanarSpeedToRoadCapAfterCrash();
 
-                if (IsDeadForMashRecovery)
+                if (_isReorienting)
                 {
-                    // Out of fuel/HP: keep the landed pose and resume dead-car coast/tumble.
-                    ForceStopCloseCallEffects();
-                    return;
-                }
-
-                // ---- 2) Auto upright after crash (no mid-run mash) ----
-                // Grounded was already required by IsCrashFlingSettled.
-                if (NeedsUprightFlatten())
-                {
-                    StartReorientToFlat();
-                    // If upright refused (e.g. left ground this frame), still restore drive lock —
-                    // never leave freezeRotation=false from the crash tumble.
-                    if (!_isReorienting)
-                        FinishCrashDrivingRecovery();
+                    if (Quaternion.Angle(_reorientStartRot, _reorientTargetRot) < 6f)
+                        CompleteCrashReorientation();
+                    else
+                        UpdateCrashReorientation(dt);
                 }
                 else
                 {
@@ -2430,6 +2594,19 @@ public class CarController : MonoBehaviour
         var gm = gmEarly;
 
         UpdateCrashReorientation(dt);
+        if (_isReorienting)
+        {
+            KillPlanarSpeedAfterCrashRecovery();
+            if (rb != null)
+            {
+                Vector3 hv = rb.velocity;
+                _planarSpeedLastFixedUpdate = new Vector3(hv.x, 0f, hv.z).magnitude;
+            }
+            return;
+        }
+
+        if (!_inCrash && !_flipMashActive)
+            RememberUprightDriveHeading();
 
         bool outOfFuel = IsOutOfFuel;
         UpdateLandingSpeedPreservation();
@@ -2437,6 +2614,8 @@ public class CarController : MonoBehaviour
             return;
 
         SampleGroundAndUpdateMultipliers();
+        // Physics already ran. A pad edge or ramp face can dump speed before this step.
+        PreserveBoostTravelSpeed(false, Vector3.up);
         HandleBoostSurfacePopup();        // boost pad / ramp popup on entry
         RefreshSkillEffects();
         ApplySkillEffects();
@@ -2457,6 +2636,7 @@ public class CarController : MonoBehaviour
         ApplyAirborneVelocityFollowNose(Time.fixedDeltaTime);
         HandleAirborneTricks(Time.fixedDeltaTime);
         UpdateAirTrickReleaseState(Time.fixedDeltaTime);
+        TickSoftCrashAccelRamp();
         HandleMovement();                 // coasting + existing decel logic still works
         ApplyAirborneGravity(Time.fixedDeltaTime);
 
@@ -2478,38 +2658,60 @@ public class CarController : MonoBehaviour
         else if (ShouldSuppressBoostSurfaces())
             SoftClampPlanarSpeedToRoadCapAfterCrash();
 
+        if (Time.time < _fallingTreeSlideUntil && rb != null && Time.time >= _beastStrikeLaunchUntil)
+        {
+            float slideY = rb.velocity.y;
+            if (slideY > 0.25f)
+                slideY = 0.1f;
+            rb.velocity = new Vector3(_fallingTreeSlideVelocity.x, slideY, _fallingTreeSlideVelocity.z);
+            rb.angularVelocity = Vector3.zero;
+        }
+        else if (_fallingTreeBounceTarget != null && !_fallingTreeBounceTarget.OverlapsCar(this))
+        {
+            _fallingTreeBounceTarget = null;
+            _fallingTreeReactedId = 0;
+        }
+
+        HoldBeastStrikeLaunch();
+
         if (rb != null)
         {
             Vector3 hv = rb.velocity;
             _planarSpeedLastFixedUpdate = new Vector3(hv.x, 0f, hv.z).magnitude;
+            _velocityBeforePhysics = hv;
         }
 
         _grassFractionPrevFrame = grassFraction;
 
         CheckBoostFlash();
 
-        // NEW: periodic near-miss sweep to detect close calls against ANY obstacle layers (uses crashLayers)
-        // Throttle frequency to _closeCallSweepInterval to avoid expensive queries every fixed frame.
-        if (enableCloseCallNearMisses && Time.time - _lastCloseCallSweep >= _closeCallSweepInterval)
-        {
-            _lastCloseCallSweep = Time.time;
+        // Every physics step, and swept along the move, so a grapple cannot jump the near-miss shell.
+        if (enableCloseCallNearMisses)
             CheckNearbyObstaclesForCloseCall();
-        }
     }
 
     private void LateUpdate()
     {
+        UpdateSpeedAndBoostLens();
+        ForcefieldPostFXController.SetSpeedBoostDepthOfField(WantsSpeedDepthOfField());
+
         // If the car spawns at runtime, Camera.main may exist later
         if (cameraShakeTarget == null && Camera.main != null)
             cameraShakeTarget = Camera.main.transform;
 
         if (cameraShakeTarget == null) return;
 
+        if (Time.time < _shakeHoldUntil)
+        {
+            _shakeAmp = Mathf.Max(_shakeAmp, _shakeHoldAmp);
+            _shakeFreq = Mathf.Max(_shakeFreq, _shakeHoldFreq);
+        }
+
         // Remove last frame's shake so we get the TRUE camera-follow baseline
         Vector3 baselineLocal = cameraShakeTarget.localPosition - _lastAppliedShakeOffset;
 
-        // Blend toward requested shake strength
-        _shakeBlendAmp = Mathf.MoveTowards(_shakeBlendAmp, _shakeAmp, Time.deltaTime * 5f);
+        // Fast attack so a nearby threat reads on the frame it starts, not a tenth of a second later.
+        _shakeBlendAmp = Mathf.MoveTowards(_shakeBlendAmp, _shakeAmp, Time.deltaTime * 22f);
 
         Vector3 newOffset = Vector3.zero;
 
@@ -2540,8 +2742,9 @@ public class CarController : MonoBehaviour
 
     private void StartReorientToFlat()
     {
-        // Safety: never begin upright recovery while airborne.
-        if (!CheckIfGrounded())
+        // Prefer the crash-loop grounded flag so a second raycast cannot skip the animation.
+        // Side-lying cars often fail the 2-point drive check; still start if resting on the road.
+        if (!_isGrounded && !CheckIfGrounded() && !IsCrashRestingOnGround())
             return;
 
         _isReorienting = true;
@@ -2549,15 +2752,15 @@ public class CarController : MonoBehaviour
 
         ClearDriftStateForCrashOrReorient();
         ArmCrashDrivingInputGates();
-        // Keep pad suppress armed for the whole upright + short post-drive window.
         ClearPostCrashBoostAndSurfaceState(reorientDuration + PostCrashRecoverySeconds);
         KillPlanarSpeedAfterCrashRecovery();
 
         RestoreDrivingRotationLock();
 
-        _reorientStartRot = transform.rotation;
+        _reorientStartRot = rb != null ? rb.rotation : transform.rotation;
         Vector3 groundUp = SampleGroundUpForReorient();
-        _reorientTargetRot = ComputeFlatRotationPreservingHorizontalForward(_reorientStartRot, groundUp);
+        _reorientTargetRot = ComputeUprightRotationPreservingHeading(_reorientStartRot, groundUp);
+        _reorientDurationThis = Mathf.Max(0.05f, reorientDuration);
     }
 
     /// <summary>
@@ -2721,36 +2924,105 @@ public class CarController : MonoBehaviour
     }
 
     /// <summary>
-    /// Upright rotation that keeps the car's horizontal facing (not euler Y, which drifts when rolled/pitched).
+    /// Remember the way the car was traveling while still on its wheels. Hood slams reverse
+    /// <see cref="Transform.forward"/>, so reorient must not rebuild yaw from the live nose.
     /// </summary>
-    private static Quaternion ComputeFlatRotationPreservingHorizontalForward(Quaternion current, Vector3 up)
+    private void RememberUprightDriveHeading()
     {
-        up = up.sqrMagnitude > 1e-6f ? up.normalized : Vector3.up;
+        Vector3 up = SampleGroundUpForReorient();
+        if (Vector3.Dot(transform.up, up) < 0.35f)
+            return;
 
-        Vector3 fwd = current * Vector3.forward;
-        Vector3 onPlane = Vector3.ProjectOnPlane(fwd, up);
-        if (onPlane.sqrMagnitude < 1e-6f)
+        Vector3 nose = Vector3.ProjectOnPlane(transform.forward, up);
+        if (nose.sqrMagnitude < 1e-4f)
+            return;
+
+        _lastUprightDriveHeading = nose.normalized;
+    }
+
+    private Vector3 ResolveCrashReorientHeading(Quaternion current, Vector3 up)
+    {
+        Vector3 cached = Vector3.ProjectOnPlane(_lastUprightDriveHeading, up);
+        if (cached.sqrMagnitude > 1e-4f)
+            return cached.normalized;
+
+        Vector3 travel = rb != null
+            ? Vector3.ProjectOnPlane(rb.velocity, up)
+            : Vector3.zero;
+        if (travel.sqrMagnitude > 0.25f)
+            return travel.normalized;
+
+        Vector3 takeoff = Vector3.ProjectOnPlane(_takeoffHorizDir, up);
+        if (takeoff.sqrMagnitude > 1e-6f)
+            return takeoff.normalized;
+
+        Vector3 nose = Vector3.ProjectOnPlane(current * Vector3.forward, up);
+        if (nose.sqrMagnitude > 1e-4f)
         {
-            Vector3 right = current * Vector3.right;
-            onPlane = Vector3.ProjectOnPlane(right, up);
+            // Last-ditch: a pitch onto the hood already reversed the nose.
+            if (Vector3.Dot(current * Vector3.up, up) < 0f)
+                return -nose.normalized;
+            return nose.normalized;
         }
 
-        if (onPlane.sqrMagnitude < 1e-6f)
-            return Quaternion.LookRotation(Vector3.ProjectOnPlane(Vector3.forward, up).normalized, up);
+        Vector3 fallback = Vector3.ProjectOnPlane(Vector3.forward, up);
+        return fallback.sqrMagnitude > 1e-6f ? fallback.normalized : Vector3.forward;
+    }
 
-        return Quaternion.LookRotation(onPlane.normalized, up);
+    /// <summary>
+    /// Stand the car up without rebuilding yaw from the current nose. A hood slam pitches
+    /// <see cref="Transform.forward"/> backward; using that as LookRotation facing turns the
+    /// car around. After standing, always yaw onto the last travel heading so a side-lying
+    /// car facing the shoulder still sweeps onto the road instead of popping via LookRotation.
+    /// </summary>
+    private Quaternion ComputeUprightRotationPreservingHeading(Quaternion current, Vector3 up)
+    {
+        up = up.sqrMagnitude > 1e-6f ? up.normalized : Vector3.up;
+        Vector3 currentUp = current * Vector3.up;
+        float upDot = Vector3.Dot(currentUp, up);
+        Vector3 heading = ResolveCrashReorientHeading(current, up);
+
+        Quaternion upright;
+        if (upDot < -0.98f)
+        {
+            // FromToRotation's axis is undefined when ups are opposite. Flip around a
+            // stable axis so a full invert sits up facing travel instead of yawing 180.
+            Vector3 nose = Vector3.ProjectOnPlane(current * Vector3.forward, up);
+            bool noseMatchesTravel = nose.sqrMagnitude > 0.0001f
+                && Vector3.Dot(nose.normalized, heading) >= 0f;
+            Vector3 axis = noseMatchesTravel ? heading : Vector3.Cross(up, heading);
+            if (axis.sqrMagnitude < 1e-6f)
+                axis = Vector3.ProjectOnPlane(current * Vector3.right, up);
+            if (axis.sqrMagnitude < 1e-6f)
+                axis = Vector3.right;
+            upright = Quaternion.AngleAxis(180f, axis.normalized) * current;
+        }
+        else
+        {
+            upright = Quaternion.FromToRotation(currentUp, up) * current;
+        }
+
+        Vector3 resultFwd = Vector3.ProjectOnPlane(upright * Vector3.forward, up);
+        if (resultFwd.sqrMagnitude <= 1e-4f)
+            return Quaternion.LookRotation(heading, up);
+
+        float yawDeg = Vector3.SignedAngle(resultFwd.normalized, heading, up);
+        if (Mathf.Abs(yawDeg) < 0.25f)
+            return upright;
+
+        return Quaternion.AngleAxis(yawDeg, up) * upright;
     }
 
     private void CompleteCrashReorientation()
     {
-        Vector3 groundUp = SampleGroundUpForReorient();
-        _reorientTargetRot = ComputeFlatRotationPreservingHorizontalForward(_reorientTargetRot, groundUp);
+        // Keep the pose we just animated to. Recomputing here could yaw-snap 180°.
         transform.rotation = _reorientTargetRot;
 
         if (rb != null)
             rb.rotation = _reorientTargetRot;
 
         _isReorienting = false;
+        RememberUprightDriveHeading();
         FinishCrashDrivingRecovery();
     }
 
@@ -2772,6 +3044,11 @@ public class CarController : MonoBehaviour
 
             _nextBoostPadPopupTime = Time.time + BOOST_PAD_POPUP_COOLDOWN;
         }
+
+        if (enteredBoostSurface)
+            ArmSurfaceBoostStack();
+        if (!_onBoostSurface)
+            _surfaceStackCeiling = 0f;
 
         _wasOnBoostSurface = _onBoostSurface;
     }
@@ -2842,6 +3119,12 @@ public class CarController : MonoBehaviour
         }
 
         if (boostStrength <= 0f) return;
+
+        if (isOutOfFuel)
+        {
+            ApplyOutOfFuelBoostNudge(boostStrength);
+            return;
+        }
 
         float currentSpeed = rb.velocity.magnitude;
 
@@ -2914,10 +3197,25 @@ public class CarController : MonoBehaviour
             forwardDir.Normalize();
         }
 
-        // Taper near the real hard cap. Ramps keep a gentler taper so climbs don't stall,
-        // without inflating the cap (that stacked exit speed into huge air time).
+        // A drift slide is not pointed along the nose. Pushing the pad along the nose
+        // mostly misses the velocity, so the same pad feels weak. Put the full shove
+        // on the slide so the speed gain matches a straight drive over the pad.
+        if ((isDrifting || _driftGlideActive) && rb.velocity.sqrMagnitude > 1f)
+        {
+            Vector3 travel = Vector3.ProjectOnPlane(rb.velocity, groundN);
+            if (travel.sqrMagnitude > 1f)
+                forwardDir = travel.normalized;
+        }
+
+        // Taper near the real hard cap. A ramp entered during another boost only nudges
+        // a little past that boost — it does not fire the full pad shove again.
         float forceMult = 1f;
-        if (hardCap > 0.01f)
+        if (_surfaceStackCeiling > 0.5f)
+        {
+            float room = Mathf.Clamp01((_surfaceStackCeiling - currentSpeed) / Mathf.Max(0.4f, _surfaceStackCeiling * 0.035f));
+            forceMult = currentSpeed >= _surfaceStackCeiling - 0.05f ? 0f : 0.2f * room;
+        }
+        else if (hardCap > 0.01f)
         {
             float speedRatio = Mathf.Clamp01(currentSpeed / hardCap);
             if (_onBoostRamp)
@@ -2938,6 +3236,64 @@ public class CarController : MonoBehaviour
 
         if (forceMult > 1e-4f)
             rb.AddForce(forwardDir * boostStrength * forceMult, ForceMode.Acceleration);
+    }
+
+    /// <summary>
+    /// Empty tank: a pad or ramp nudges along the way the car is already moving.
+    /// It does not shove along the nose, which was launching a coasting car sideways.
+    /// </summary>
+    private void ApplyOutOfFuelBoostNudge(float boostStrength)
+    {
+        if (rb == null || carCollider == null || !CheckIfGrounded())
+            return;
+
+        Vector3 push;
+        if (_onBoostRamp && _lastStableGroundNormal.sqrMagnitude > 1e-8f)
+        {
+            Vector3 groundN = _lastStableGroundNormal.normalized;
+            Vector3 along = Vector3.ProjectOnPlane(rb.velocity, groundN);
+            if (along.sqrMagnitude < 2f)
+            {
+                Vector3 nose = Vector3.ProjectOnPlane(transform.forward, groundN);
+                if (nose.sqrMagnitude > 1e-6f)
+                    along = nose;
+            }
+            if (along.sqrMagnitude < 1e-6f)
+                return;
+
+            push = along.normalized;
+            Vector3 downAlong = Vector3.ProjectOnPlane(Physics.gravity, groundN);
+            if (downAlong.sqrMagnitude > 1e-6f)
+                push = (push + (-downAlong.normalized) * 0.28f).normalized;
+
+            float into = Vector3.Dot(rb.velocity, groundN);
+            if (into < -1.6f)
+                rb.velocity -= groundN * (into + 1.6f);
+        }
+        else
+        {
+            Vector3 travel = Vector3.ProjectOnPlane(rb.velocity, Vector3.up);
+            if (travel.sqrMagnitude < 2f)
+            {
+                Vector3 nose = Vector3.ProjectOnPlane(transform.forward, Vector3.up);
+                if (nose.sqrMagnitude > 1e-6f)
+                    travel = nose;
+            }
+            if (travel.sqrMagnitude < 1e-6f)
+                return;
+            push = travel.normalized;
+        }
+
+        float currentSpeed = rb.velocity.magnitude;
+        float hardCap = _currentBoostMaxSpeed > 0f
+            ? _currentBoostMaxSpeed * 0.5f
+            : Mathf.Max(effectiveMaxSpeed, currentMaxSpeed) * 0.5f;
+        float forceMult = 1f;
+        if (hardCap > 0.5f)
+            forceMult = Mathf.Clamp01(1f - Mathf.InverseLerp(hardCap * 0.45f, hardCap, currentSpeed));
+
+        if (forceMult > 1e-4f)
+            rb.AddForce(push * boostStrength * 0.38f * forceMult, ForceMode.Acceleration);
     }
 
     private void UpdateIcePhysicsTransitions()
@@ -3017,6 +3373,109 @@ public class CarController : MonoBehaviour
         }
     }
 
+    private void CollectCloseCallOverlaps(Vector3 from, Vector3 to, float radius, float bodyReach, LayerMask mask, float now)
+    {
+        if (mask.value == 0)
+            return;
+
+        int hitCount = (to - from).sqrMagnitude < 0.04f
+            ? Physics.OverlapSphereNonAlloc(to, radius, _closeCallOverlap, mask, QueryTriggerInteraction.Collide)
+            : Physics.OverlapCapsuleNonAlloc(from, to, radius, _closeCallOverlap, mask, QueryTriggerInteraction.Collide);
+
+        for (int i = 0; i < hitCount; i++)
+        {
+            Collider other = _closeCallOverlap[i];
+            Transform owner = ResolveCloseCallOwner(other);
+            if (owner == null)
+                continue;
+
+            // Per obstacle, not transform.root. Spawned hazards share a parent, so a root id
+            // collapses every log, car, and creature into one near-miss.
+            int rootId = owner.GetInstanceID();
+            if (!_closeCallRootsInside.Add(rootId))
+                continue;
+
+            Vector3 alongMove = ClosestPointOnSegment(from, to, other.bounds.center);
+            Vector3 closest = other.bounds.ClosestPoint(alongMove);
+            float gap = Vector3.Distance(alongMove, closest) - bodyReach;
+            if (gap > closeCallDistance * 0.5f + 0.02f)
+            {
+                _closeCallRootsInside.Remove(rootId);
+                continue;
+            }
+
+            if (!_closeCallTracking.TryGetValue(rootId, out CloseCallTrack track))
+            {
+                track = new CloseCallTrack
+                {
+                    lastPos = closest,
+                    lastDistance = Vector3.Distance(closest, transform.position),
+                    minDistance = Vector3.Distance(closest, transform.position),
+                    isInside = true,
+                    lastSeenTime = now
+                };
+                _closeCallTracking[rootId] = track;
+            }
+            else
+            {
+                float d = Vector3.Distance(closest, transform.position);
+                track.lastPos = closest;
+                track.lastDistance = d;
+                track.minDistance = track.minDistance <= 0f ? d : Mathf.Min(track.minDistance, d);
+                track.isInside = true;
+                track.lastSeenTime = now;
+            }
+        }
+    }
+
+    private static Vector3 ClosestPointOnSegment(Vector3 a, Vector3 b, Vector3 p)
+    {
+        Vector3 ab = b - a;
+        float denom = ab.sqrMagnitude;
+        if (denom < 1e-6f)
+            return b;
+        float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / denom);
+        return a + ab * t;
+    }
+
+    private Transform ResolveCloseCallOwner(Collider other)
+    {
+        if (other == null || carCollider == null)
+            return null;
+        if (other == carCollider || other.transform.root == transform.root)
+            return null;
+
+        var npc = other.GetComponentInParent<NPCTrafficCar>();
+        if (npc != null) return npc.transform;
+        var creature = other.GetComponentInParent<TrackCreature>();
+        if (creature != null) return creature.transform;
+        var cross = other.GetComponentInParent<CrossTrackObstacle>();
+        if (cross != null) return cross.transform;
+        var shuttle = other.GetComponentInParent<ShuttleTrackObstacle>();
+        if (shuttle != null) return shuttle.transform;
+        var bounce = other.GetComponentInParent<TrackObstacleBounceBack>();
+        if (bounce != null) return bounce.transform;
+        var log = other.GetComponentInParent<RollingLogAlongTrack>();
+        if (log != null) return log.transform;
+        var shooter = other.GetComponentInParent<TrackSideShooterObstacle>();
+        if (shooter != null) return shooter.transform;
+        var thrown = other.GetComponentInParent<ThrownObstacle>();
+        if (thrown != null) return thrown.transform;
+        var obstacle = other.GetComponentInParent<RacingObstacle>();
+        if (obstacle != null) return obstacle.transform;
+        return null;
+    }
+
+    private void StampCloseCallCrash(Collider other)
+    {
+        Transform owner = ResolveCloseCallOwner(other);
+        if (owner == null)
+            return;
+        int id = owner.GetInstanceID();
+        _recentCrashRootTime[id] = Time.time;
+        _closeCallTracking.Remove(id);
+    }
+
     // NEW: Detect nearby obstacles and fire close-call ONLY when exiting the radius
     private void CheckNearbyObstaclesForCloseCall()
     {
@@ -3024,86 +3483,43 @@ public class CarController : MonoBehaviour
         if (carCollider == null || rb == null) return;
 
         // Speed guard – no near-miss when basically stopped.
-        if (rb.velocity.magnitude < closeCallMinSpeed) return;
+        if (rb.velocity.magnitude < closeCallMinSpeed)
+        {
+            _closeCallSweepFrom = transform.position;
+            _closeCallSweepFromValid = true;
+            return;
+        }
 
         var gm = GameManager_Racing.Instance;
         float now = Time.time;
 
-        // Overlap nearby colliders in crashLayers
-        Collider[] hits = Physics.OverlapSphere(
-            transform.position,
-            Mathf.Max(0.01f, closeCallDistance),
-            crashLayers,
-            QueryTriggerInteraction.Collide
-        );
+        Vector3 to = transform.position;
+        Vector3 from = _closeCallSweepFromValid ? _closeCallSweepFrom : to;
+        _closeCallSweepFrom = to;
+        _closeCallSweepFromValid = true;
 
-        // Roots currently inside the radius this sweep
-        var rootsInsideNow = new HashSet<int>();
-
-        if (hits != null && hits.Length > 0)
+        float bodyReach = 1.1f;
+        if (carCollider != null)
         {
-            for (int i = 0; i < hits.Length; i++)
-            {
-                var other = hits[i];
-                if (other == null) continue;
-
-                // Ignore our own collider(s)
-                if (other == carCollider) continue;
-                if (other.transform.root == transform.root) continue;
-
-                int rootId = other.transform.root.GetInstanceID();
-                rootsInsideNow.Add(rootId);
-
-                // Skip if currently overlapping/penetrating (this is an actual collision, not a near-miss)
-                bool penetrates = false;
-                if (carCollider != null && other != null)
-                {
-                    Vector3 dir; float dist;
-                    penetrates = Physics.ComputePenetration(
-                        carCollider, carCollider.transform.position, carCollider.transform.rotation,
-                        other, other.transform.position, other.transform.rotation,
-                        out dir, out dist
-                    );
-                    if (penetrates) continue;
-                }
-
-                // Compute closest point & distance to car center
-                Vector3 closest = other.bounds.ClosestPoint(transform.position);
-                float d = Vector3.Distance(closest, transform.position);
-
-                if (d > closeCallDistance) continue;
-
-                // Update or create tracking state for this root
-                if (!_closeCallTracking.TryGetValue(rootId, out var track))
-                {
-                    track = new CloseCallTrack
-                    {
-                        lastPos = closest,
-                        lastDistance = d,
-                        minDistance = d,
-                        isInside = true,
-                        lastSeenTime = now
-                    };
-                    _closeCallTracking[rootId] = track;
-                }
-                else
-                {
-                    track.lastPos = closest;
-                    track.lastDistance = d;
-                    track.minDistance = (track.minDistance <= 0f) ? d : Mathf.Min(track.minDistance, d);
-                    track.isInside = true;
-                    track.lastSeenTime = now;
-                }
-            }
+            Vector3 ext = carCollider.bounds.extents;
+            bodyReach = Mathf.Max(ext.x, ext.z);
         }
+        float radius = bodyReach + Mathf.Max(0.02f, closeCallDistance * 0.5f);
+
+        _closeCallRootsInside.Clear();
+        CollectCloseCallOverlaps(from, to, radius, bodyReach, crashLayers, now);
+        CollectCloseCallOverlaps(from, to, radius, bodyReach, LayerMask.GetMask("Creatures", "Wall", "Log", "NPCCar", "Environment"), now);
 
         // Now look for roots that WERE inside but are no longer in the radius (exit event)
         // We iterate over a copy because we may remove entries.
-        var keys = new List<int>(_closeCallTracking.Keys);
-        foreach (int rootId in keys)
+        _closeCallKeyScratch.Clear();
+        foreach (var kv in _closeCallTracking)
+            _closeCallKeyScratch.Add(kv.Key);
+        for (int k = 0; k < _closeCallKeyScratch.Count; k++)
         {
+            int rootId = _closeCallKeyScratch[k];
             var track = _closeCallTracking[rootId];
-            bool stillInside = rootsInsideNow.Contains(rootId);
+            bool stillInside = _closeCallRootsInside.Contains(rootId);
 
             if (track.isInside && !stillInside)
             {
@@ -3121,8 +3537,6 @@ public class CarController : MonoBehaviour
                         // Fire near-miss at the last known closest position / distance
                         gm.HandleProjectileCloseCall(track.lastPos, track.minDistance);
                         _lastCloseCallTime[rootId] = now;
-
-                        Debug.Log($"[CarController] Close-call NEAR-MISS triggered on EXIT for root {rootId}, minDist={track.minDistance:F2}");
                     }
                 }
 
@@ -3359,6 +3773,8 @@ public class CarController : MonoBehaviour
         }
     }
 
+    public float PlanarSpeedCap => GetCurrentSpeedCap();
+
     private float GetCurrentSpeedCap()
     {
         float cap = GetCurrentSpeedCap_NoLandingCarry();
@@ -3442,7 +3858,39 @@ public class CarController : MonoBehaviour
             }
         }
 
+        if (_surfaceStackCeiling > 0f)
+            result = Mathf.Max(result, _surfaceStackCeiling);
+
+        // Ice keeps speed you already have. A boost can raise the cap, and if you actually
+        // reach that speed it stays after the boost ends. A boost you don't reach can still
+        // fall. Leaving the ice clears the hold so asphalt eases back to default with no boost.
+        if (_iceMomentumHold && rb != null)
+        {
+            float planar = Vector3.ProjectOnPlane(rb.velocity, Vector3.up).magnitude;
+            float reached = Mathf.Min(planar, Mathf.Max(result, _iceMomentumFloor));
+            if (reached > _iceMomentumFloor)
+                _iceMomentumFloor = reached;
+            result = Mathf.Max(result, _iceMomentumFloor);
+        }
+
         return result;
+    }
+
+    private void RememberIceMomentum(bool onIce)
+    {
+        if (!onIce)
+        {
+            _iceMomentumHold = false;
+            _iceMomentumFloor = 0f;
+            return;
+        }
+
+        if (_iceMomentumHold)
+            return;
+
+        _iceMomentumHold = true;
+        float planar = rb != null ? Vector3.ProjectOnPlane(rb.velocity, Vector3.up).magnitude : 0f;
+        _iceMomentumFloor = planar;
     }
 
     /// <summary>
@@ -3591,6 +4039,7 @@ public class CarController : MonoBehaviour
             _currentBoostDuringCrash = false;
             _currentBoostCrashMultiplier = 0.5f;
             _onIceSurface = false;
+            RememberIceMomentum(false);
             _iceDynamicFrictionTarget = 1f;
             _iceStaticFrictionTarget = 1f;
             _iceHandlingTarget = 1f;
@@ -3720,6 +4169,7 @@ public class CarController : MonoBehaviour
     private void ResetIcePhysicsImmediate()
     {
         _onIceSurface = false;
+        RememberIceMomentum(false);
         _iceDynamicFrictionTarget = 1f;
         _iceStaticFrictionTarget = 1f;
         _iceHandlingTarget = 1f;
@@ -3825,11 +4275,10 @@ public class CarController : MonoBehaviour
             return;
         }
 
-        // Out of fuel: free physics — steer only while still coasting; lock yaw once stopped.
+        // Out of fuel: no throttle/boost, but keep steering until the void wall consumes the car.
         if (isOutOfFuel)
         {
-            bool deadStopped = BlocksSteeringWhenDeadAndStopped();
-            _rawSteer = deadStopped ? 0f : GetSteerRaw();
+            _rawSteer = GetSteerRaw();
             _rawSteerVertical = GetSteerVerticalRaw();
             ReadTrickStickInputState();
             driftCharge = 0f;
@@ -3838,9 +4287,7 @@ public class CarController : MonoBehaviour
             _boostRequested = false;
             _boostOverrideActive = false;
             _suppressThrottleBrakeThisFrame = true;
-            _suppressSteeringThisFrame = deadStopped;
-            if (deadStopped)
-                steeringInput = 0f;
+            _suppressSteeringThisFrame = false;
             _inputsSuppressedThisFrame = true;
             return;
         }
@@ -3858,6 +4305,14 @@ public class CarController : MonoBehaviour
         bool prevDriftKeyHeld = driftButtonHeld;
         driftButtonHeld = GetDriftHeld();
 
+        if (_softCrashBlockDriftUntilRelease)
+        {
+            if (!driftButtonHeld)
+                _softCrashBlockDriftUntilRelease = false;
+            else
+                driftButtonHeld = false;
+        }
+
         // NEW: starting a fresh drift-hold clears the "crash killed charge" gate
         if (driftButtonHeld && !prevDriftKeyHeld)
         {
@@ -3866,18 +4321,18 @@ public class CarController : MonoBehaviour
 
         bool wasDrifting = isDrifting;
 
-        // Crash / upright recovery / mash: no driving gameplay input (accel, brake, boost, drift).
+        // Crash / mash / upright recovery: no accel, brake, boost, drift, or steer.
         if (_inCrash || _isReorienting || _flipMashActive)
         {
             ClearDriftStateForCrashOrReorient();
             ArmCrashDrivingInputGates();
-            steeringInput = 0f;
-            _rawSteer = 0f;
             _boostRequested = false;
             _boostOverrideActive = false;
             _suppressThrottleBrakeThisFrame = true;
-            _suppressSteeringThisFrame = true;
             _inputsSuppressedThisFrame = true;
+            _suppressSteeringThisFrame = true;
+            steeringInput = 0f;
+            _rawSteer = 0f;
             return;
         }
 
@@ -3941,7 +4396,6 @@ public class CarController : MonoBehaviour
 
             if (driftButtonHeld)
             {
-                // Only care about non-zero steer
                 if (currentSign != 0)
                 {
                     bool oppositeSteer =
@@ -3975,7 +4429,10 @@ public class CarController : MonoBehaviour
                 else
                 {
                     // Neutral stick: cancel pending flip; keep last sign until full neutral reset.
+                    // Remember the coast so the next steer has to build charge again.
                     _driftSteerFlipPendingTimer = 0f;
+                    if (_driftCurrentSteerSign != 0)
+                        _driftCoastedSinceSteer = true;
                 }
             }
             else
@@ -3983,6 +4440,7 @@ public class CarController : MonoBehaviour
                 // Not holding drift at all: clear steer sign
                 _driftCurrentSteerSign = 0;
                 _driftSteerFlipPendingTimer = 0f;
+                _driftCoastedSinceSteer = false;
             }
 
             if (Time.time < _driftFlipBlockUntil)
@@ -4008,6 +4466,14 @@ public class CarController : MonoBehaviour
             // the player still holds drift (avoids isDrifting blipping off and speed clamps dipping).
             if (Time.time < _driftFlipBlockUntil && driftButtonHeld && speed >= driftSpeedGate)
                 targetDrift = Mathf.Max(targetDrift, driftCharge);
+
+            // After a coast, the latched charge is still full. Drop it so this steer builds from empty
+            // instead of applying max (or stronger) drift the moment the stick leaves center.
+            if (_driftCoastedSinceSteer && driftButtonHeld && currentSign != 0)
+            {
+                driftCharge = 0.02f;
+                _driftCoastedSinceSteer = false;
+            }
 
             float rate = targetDrift > driftCharge ? driftBuildRate : driftReleaseRate;
 
@@ -4127,7 +4593,7 @@ public class CarController : MonoBehaviour
 
         _currentMalfunctionMultiplier = 1f; // Reset each frame
 
-        if (enableDamageMalfunction && _statsInitialized)
+        if (enableDamageMalfunction && _statsInitialized && !fuelFocusSoftCrash)
         {
             float hpFrac = HPPercent;
             float dmgT = Mathf.Clamp01((degradeStartHPFraction - hpFrac) / Mathf.Max(0.0001f, degradeStartHPFraction));
@@ -4358,6 +4824,8 @@ public class CarController : MonoBehaviour
         driftCharge = 0f;
         _driftCurrentSteerSign = 0;
         _driftSteerFlipPendingTimer = 0f;
+        _driftCoastedSinceSteer = false;
+        _driftSignedTurn = 0f;
         _driftGlideActive = false;
         _driftWasActiveLastFrame = false;
         driftEntrySpeed = 0f;
@@ -4379,6 +4847,44 @@ public class CarController : MonoBehaviour
         ClearBoostOverride();
     }
 
+    /// <summary>
+    /// 0–1 how much the current stick agrees with the eased drift direction.
+    /// A fresh or opposite turn stays low until the slide has swung over.
+    /// </summary>
+    private float DriftTurnInAgreement()
+    {
+        if (Mathf.Abs(steeringInput) < 0.001f)
+            return 1f;
+        float along = Mathf.Clamp01(_driftSignedTurn * Mathf.Sign(steeringInput));
+        return Mathf.Lerp(0.55f, 1f, along);
+    }
+
+    private void TickDriftSignedTurn()
+    {
+        float dt = Time.fixedDeltaTime;
+        float steerAbs = Mathf.Clamp01(Mathf.Abs(_rawSteer));
+        int sign = steerAbs > steerFlipThreshold ? (_rawSteer > 0f ? 1 : -1) : 0;
+        bool live = driftButtonHeld && (isDrifting || _driftGlideActive);
+        float signedTarget = live && sign != 0 ? sign * steerAbs : 0f;
+
+        bool hasTurn = Mathf.Abs(_driftSignedTurn) > 0.08f;
+        bool hasTarget = Mathf.Abs(signedTarget) > 0.08f;
+        bool opposite = hasTurn && hasTarget && Mathf.Sign(_driftSignedTurn) != Mathf.Sign(signedTarget);
+        bool fresh = !hasTurn && hasTarget;
+
+        float rate;
+        if (!live)
+            rate = 2.4f;
+        else if (opposite || fresh)
+            rate = 6.47f;
+        else if (Mathf.Abs(signedTarget) + 0.02f < Mathf.Abs(_driftSignedTurn))
+            rate = 0.4f;
+        else
+            rate = 2.2f;
+
+        _driftSignedTurn = Mathf.MoveTowards(_driftSignedTurn, signedTarget, rate * dt);
+    }
+    
     /// <summary>Eased 0–1 ground-drift feel (smoothstep). Used by physics and camera.</summary>
     private float GetDriftGroundFeelEased()
     {
@@ -4422,7 +4928,7 @@ public class CarController : MonoBehaviour
         float hpBefore = currentHP;
         float fuelBefore = currentFuel;
 
-        if (maxHP > 0f && crashDamageSeverityScale > 0f)
+        if (!fuelFocusSoftCrash && maxHP > 0f && crashDamageSeverityScale > 0f)
         {
             float hpDamage = maxHP * sev01 * crashDamageSeverityScale;
             float hpLoss = Mathf.Min(hpDamage, currentHP);
@@ -4437,7 +4943,7 @@ public class CarController : MonoBehaviour
         if (maxFuel > 0f && crashDamageSeverityScale > 0f)
         {
             float fuelDamage = maxFuel * sev01 * crashDamageSeverityScale * _crashFuelDamageScale;
-            ConsumeFuel(fuelDamage);
+            ConsumeFuel(fuelDamage, fromCrash: true);
             float actualFuelLoss = fuelBefore - currentFuel;
 
             if (actualFuelLoss >= minFuelLossForPopup)
@@ -4508,12 +5014,72 @@ public class CarController : MonoBehaviour
     /// <summary>
     /// First empty tank: stretch the Vintage TV crash flare longer than a normal hit.
     /// </summary>
-    private void NotifyOutOfFuelTvFlare()
+    private void NotifyOutOfFuelTvFlare(bool fromCrash = false)
     {
+        FuelWarningBanner.ShowOutOfFuelNow();
+        RacingUISoundManager.Get()?.PlayOutOfFuel();
+
         var tv = FindObjectOfType<VintageTVController>(true);
         tv?.TriggerOutOfFuelFlare();
         // Keep other OnCrash listeners (camera boost VFX, etc.).
         NotifyCrashFeedbackOnly(0.9f);
+        if (Camera.main != null)
+            Camera.main.GetComponent<CameraFollow>()?.PlayOutOfFuelImpactFrames(fromCrash ? 2f : 1f);
+    }
+
+    /// <summary>
+    /// Rocks/trees use detailed non-convex meshes. Face normals from those hits can shove the
+    /// car sideways or up a slope that isn't the travel bounce. Push away from the volume
+    /// and mostly opposite travel, with a small left/right bias from the contact side.
+    /// </summary>
+    private Vector3 ResolvePropCrashPushDirection(Collider obstacleCol, Vector3 contactPoint, Vector3 carVelocity)
+    {
+        Vector3 travel = new Vector3(carVelocity.x, 0f, carVelocity.z);
+        Vector3 away = Vector3.zero;
+
+        if (obstacleCol != null)
+        {
+            away = transform.position - obstacleCol.bounds.center;
+            away.y = 0f;
+        }
+
+        if (away.sqrMagnitude < 1e-4f)
+        {
+            away = transform.position - contactPoint;
+            away.y = 0f;
+        }
+
+        if (away.sqrMagnitude < 1e-4f && travel.sqrMagnitude > 1e-4f)
+            away = -travel;
+
+        if (away.sqrMagnitude < 1e-4f)
+            away = -transform.forward;
+
+        away.y = 0f;
+        if (away.sqrMagnitude < 1e-6f)
+            away = Vector3.forward;
+
+        away.Normalize();
+
+        Vector3 back = travel.sqrMagnitude > 0.04f ? -travel.normalized : away;
+        Vector3 toContact = contactPoint - transform.position;
+        toContact.y = 0f;
+        Vector3 side = Vector3.ProjectOnPlane(transform.right, Vector3.up);
+        if (side.sqrMagnitude > 1e-4f)
+        {
+            side.Normalize();
+            float sideAmt = Mathf.Clamp(Vector3.Dot(toContact, side), -1.2f, 1.2f);
+            away = (away * 0.35f + back * 0.65f + side * sideAmt * 0.22f);
+        }
+        else
+        {
+            away = away * 0.35f + back * 0.65f;
+        }
+
+        away.y = 0f;
+        if (away.sqrMagnitude < 1e-6f)
+            away = back;
+        return away.normalized;
     }
 
     private void TriggerCrash(
@@ -4526,13 +5092,18 @@ public class CarController : MonoBehaviour
         bool applyDamage,
         bool softLandingCrash = false,
         Vector3 softLandingCarUp = default,
-        Vector3 softLandingGroundNormal = default)
+        Vector3 softLandingGroundNormal = default,
+        bool countObstacleQuest = true,
+        UnityEngine.Object questCrashSource = null)
     {
         if (rb == null)
             return;
 
         if (_inCrash && !_flipMashActive)
             return;
+
+        // Snapshot travel heading before the tumble inverts the nose.
+        RememberUprightDriveHeading();
 
         // Clear boost override
         ClearBoostOverride();
@@ -4595,6 +5166,8 @@ public class CarController : MonoBehaviour
         // Store crash info for recovery calculation
         _lastCrashSeverity = Mathf.Clamp01(severity);
         _crashCount++; // counts all crashes for scaling
+        if (countObstacleQuest)
+            CountObstacleQuestCrash(questCrashSource);
 
         // Single hook for all crash entry points (collisions, external damage, bounce-back, etc.)
         try { OnCrash?.Invoke(sev01); } catch { /* ignore listener errors */ }
@@ -4754,9 +5327,12 @@ public class CarController : MonoBehaviour
             Vector3 rollAxis = transform.forward;
             Vector3 rollTorque = rollAxis * torqueMagnitude * crashRollTorqueMultiplier * sideSign;
 
-            Vector3 contactOffset = contactPointWS - transform.position;
+            Vector3 contactOffset = contactPointWS - (rb != null ? rb.worldCenterOfMass : transform.position);
+            contactOffset = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(contactOffset, Vector3.up), 1.35f);
             Vector3 pitchAxis = transform.right;
             float pitchSign = Mathf.Sign(Vector3.Dot(Vector3.Cross(contactOffset, hitDirection), pitchAxis));
+            if (Mathf.Abs(pitchSign) < 0.001f)
+                pitchSign = Mathf.Sign(Vector3.Dot(contactOffset, transform.forward));
             Vector3 pitchTorque = pitchAxis * torqueMagnitude * crashPitchTorqueMultiplier * pitchSign;
 
             rb.AddTorque(yawTorque + rollTorque + pitchTorque, ForceMode.VelocityChange);
@@ -4801,7 +5377,49 @@ public class CarController : MonoBehaviour
         if (!enableAirTricks || rb == null) return false;
         if (_inCrash || _isReorienting || _flipMashActive || IsPostCrashRecoveryDriving) return false;
         if (IsCrashInvulnerable || IsDeadForMashRecovery) return false;
-        return !CheckIfGrounded();
+
+        bool grounded = CheckIfGrounded();
+        bool trickHeld = _trickStickActive || _barrelRollHeld;
+        if (!grounded)
+        {
+            _airborneUngroundedTime += Time.fixedDeltaTime;
+            _groundedWhileTrickingTime = 0f;
+            return true;
+        }
+
+        // A barrel roll dips the collider. One ground hit used to drop trick camera and
+        // retrigger the jump lens / FOV, then pick them back up on the next frame.
+        if (trickHeld && _airborneUngroundedTime > 0.2f)
+        {
+            _groundedWhileTrickingTime += Time.fixedDeltaTime;
+            if (_groundedWhileTrickingTime < 0.28f)
+                return true;
+        }
+
+        _airborneUngroundedTime = 0f;
+        _groundedWhileTrickingTime = 0f;
+        return false;
+    }
+
+    /// <summary>
+    /// Entering a pad or ramp while a drift, button, or close-call boost is already running
+    /// adds a few percent of speed. It does not stack a second full boost.
+    /// </summary>
+    private void ArmSurfaceBoostStack()
+    {
+        _surfaceStackCeiling = 0f;
+        if (rb == null) return;
+
+        bool otherBoost = _isBoosting
+            || HasSpeedBoost(BOOST_ID_DRIFT)
+            || HasSpeedBoost(BOOST_ID_REGULAR)
+            || HasSpeedBoost(BOOST_ID_CLOSE_CALL);
+        if (!otherBoost) return;
+
+        float speed = Vector3.ProjectOnPlane(rb.velocity, Vector3.up).magnitude;
+        float boostedCap = Mathf.Max(0.5f, effectiveMaxSpeed) + GetTotalSpeedBoostIncrease();
+        float line = Mathf.Max(speed, boostedCap);
+        _surfaceStackCeiling = line * 1.035f;
     }
 
     private void ResetAirTrickRotationState()
@@ -4962,7 +5580,7 @@ public class CarController : MonoBehaviour
 
         bool turningOrDrifting = Mathf.Abs(steeringInput) > 0.05f
             || isDrifting
-            || driftButtonHeld;
+            || DriftHandlingHeld;
         if (!turningOrDrifting) return;
 
         Vector3 vel = rb.velocity;
@@ -4978,7 +5596,7 @@ public class CarController : MonoBehaviour
         if (Vector3.Dot(velDir, nose) < -0.15f)
             return;
 
-        float intent = (isDrifting || driftButtonHeld)
+        float intent = (isDrifting || DriftHandlingHeld)
             ? 1f
             : Mathf.Clamp01(Mathf.Abs(steeringInput));
         float blend = _airVelocityFollowBlend01;
@@ -5172,7 +5790,10 @@ public class CarController : MonoBehaviour
 
     private void ApplyAirborneGravity(float dt)
     {
-        if (rb == null || !_airborneForTricks)
+        // Out of fuel turns off trick controls, but a jump already in the air
+        // still needs the same extra gravity so the fall and landing match.
+        bool airborneArc = _airborneForTricks || (isOutOfFuel && !CheckIfGrounded());
+        if (rb == null || !airborneArc)
             return;
 
         float mul = Mathf.Max(0.1f, airGravityMultiplier);
@@ -5211,11 +5832,60 @@ public class CarController : MonoBehaviour
     }
 
     /// <summary>
+    /// Gently sit an upright coasting car on the road. A knock leaves rotation to physics.
+    /// </summary>
+    private void SettleOutOfFuelOrientation(float dt)
+    {
+        if (rb == null || dt <= 0f)
+            return;
+        if (!CanTurnOutOfFuel())
+            return;
+
+        bool groundedNow = CheckIfGrounded();
+        RefreshGroundNormalForDriving(groundedNow);
+        if (groundedNow)
+            SmoothDrivingGroundNormal();
+
+        Vector3 targetUp = Vector3.up;
+        float alignRate = airUprightRecoverSpeed;
+        if (groundedNow)
+        {
+            targetUp = _lastStableGroundNormal.sqrMagnitude > 1e-8f
+                ? _lastStableGroundNormal.normalized
+                : Vector3.up;
+            if (IsMixedGrassRoadSurface() && targetUp.y < MixedSurfaceLipNormalMinY)
+                targetUp = Vector3.up;
+
+            alignRate = groundAlignSpeed;
+            float tiltDeg = Vector3.Angle(targetUp, Vector3.up);
+            if (tiltDeg >= steepAlignMinAngle)
+                alignRate *= Mathf.Max(1f, steepAlignSpeedMultiplier);
+        }
+        else
+        {
+            Vector3 landingUp = ResolveGroundUp(GetGroundCastOrigin(), landingPredictDistance, out _);
+            if (landingUp.sqrMagnitude > 1e-8f)
+                targetUp = landingUp.normalized;
+        }
+
+        AlignToUpVectorPreserveYaw(targetUp, alignRate * 0.45f, dt);
+    }
+
+    /// <summary>
     /// Out-of-fuel coast decel + steer traction so yaw input redirects travel (not just visual rotation).
     /// </summary>
     private void ApplyOutOfFuelCoastAndSteerTraction()
     {
         if (rb == null) return;
+        if (Time.time < _beastStrikeLaunchUntil) return;
+
+        if (!CanTurnOutOfFuel())
+        {
+            rb.drag = CheckIfGrounded() ? Mathf.Min(effectiveDrag, 0.35f) : 0f;
+            if (!CheckIfGrounded())
+                ApplyAirborneHorizontalCoast(Time.fixedDeltaTime);
+            return;
+        }
 
         if (!CheckIfGrounded())
         {
@@ -5244,7 +5914,11 @@ public class CarController : MonoBehaviour
             CancelPlanarDrag(effectiveDrag);
         }
 
+        // Only a held turn redirects travel. An always-on slerp was turning
+        // pad, ramp, and obstacle bumps into a shove along the nose.
         if (!enableSteerTraction || _currentIceHandling < 0.35f)
+            return;
+        if (Mathf.Abs(steeringInput) < 0.12f)
             return;
 
         Vector3 flatForward = new Vector3(transform.forward.x, 0f, transform.forward.z);
@@ -5272,11 +5946,6 @@ public class CarController : MonoBehaviour
         float mag = (fwdComp + lateral).magnitude;
         Vector3 newFlat = blendedDir * mag;
         rb.velocity = new Vector3(newFlat.x, vel.y, newFlat.z);
-
-        float coastMul = steerRollingAccelCoastMultiplier;
-        if (_onIceSurface && !applySteerRollingAccelOnIce)
-            coastMul = 0f;
-        rb.AddForce(alignTarget * (steerRollingAccel * coastMul), ForceMode.Acceleration);
     }
 
     /// <summary>
@@ -5285,8 +5954,10 @@ public class CarController : MonoBehaviour
     /// </summary>
     private void ApplySteerRollingTraction()
     {
+        if (Time.time < _fallingTreeSlideUntil) return;
+        if (Time.time < _beastStrikeLaunchUntil) return;
         if (rb == null || !enableSteerTraction || _currentIceHandling < 0.35f) return;
-        if (driftButtonHeld) return;
+        if (DriftHandlingHeld) return;
         if (_steerTractionBlend <= 0.0001f) return;
 
         Vector3 flatForward = new Vector3(transform.forward.x, 0f, transform.forward.z);
@@ -5324,9 +5995,15 @@ public class CarController : MonoBehaviour
     private void HandleSteering()
     {
         if (rb == null) return;
-        if (_inCrash || _isReorienting) return;
+        if (Time.time < _fallingTreeSlideUntil) return;
+        if (Time.time < _beastStrikeLaunchUntil) return;
+        if (_inCrash) return;
+        if (isOutOfFuel && !CanTurnOutOfFuel()) return;
+        if (_isReorienting) return;
         if (_flipMashActive) return;
         if (BlocksSteeringWhenDeadAndStopped()) return;
+
+        TickDriftSignedTurn();
 
         float speed = rb.velocity.magnitude;
         float forwardSpeed = Vector3.Dot(rb.velocity, transform.forward);
@@ -5339,7 +6016,8 @@ public class CarController : MonoBehaviour
         // which was flipping left/right as soon as the trick stick released.
         float steerDirection = 1f;
         bool reversingNow = forwardSpeed < -0.05f;
-        if (invertSteeringWhenReversing && reversingNow && !airborneNow)
+        bool seatedUpright = !airborneNow && IsSeatedUprightOnGround();
+        if (invertSteeringWhenReversing && reversingNow && seatedUpright)
         {
             steerDirection = -1f;
             // reverseSteerMultiplier is the only reverse turn scale (no hard cap — that made it feel stuck).
@@ -5366,6 +6044,10 @@ public class CarController : MonoBehaviour
             float feel = airborneNow ? Mathf.Clamp01(airDriftSteerFeel) : driftFeel;
             driftSteerMul = Mathf.Lerp(1f, chargedSteer, feel);
         }
+
+        // A fresh or opposite stick must catch the eased drift direction before full yaw.
+        if (isDrifting || _driftGlideActive)
+            driftSteerMul *= DriftTurnInAgreement();
 
         // Left stick yaws in air at airTurnSpeedMultiplier (~60% of ground). Right stick is tricks.
 
@@ -5397,10 +6079,11 @@ public class CarController : MonoBehaviour
 
             bool tryingToMove =
                 (!IsOutOfFuel && (GetAccelerateKeyOrTrigger() || GetBrakeKeyOrTrigger()))
-                || (IsOutOfFuel && !IsStoppedForRunEnd);
+                || IsOutOfFuel;
 
-            // Out-of-fuel physics mode: allow yaw while coasting; no turning in place once stopped.
-            if (speed < minSpeedToSteer && !isOutOfFuel && !(allowSteerWhenTryingToMove && tryingToMove))
+            // Out of fuel: keep yaw even when coasting/stopped so you can still turn before the wall hits.
+            // Tipped-but-grounded still needs heading control so you can turn before sitting upright.
+            if (speed < minSpeedToSteer && seatedUpright && !isOutOfFuel && !(allowSteerWhenTryingToMove && tryingToMove))
             {
                 // If you’re using the ice steer “charge”, force it to bleed off so it doesn’t feel sticky.
                 _iceSteerCharge01 = Mathf.MoveTowards(_iceSteerCharge01, 0f, iceSteerRampDownRate * Time.deltaTime);
@@ -5417,9 +6100,19 @@ public class CarController : MonoBehaviour
                 // Space.Self follows local up, which points the wrong way after ramp drift + tricks.
                 transform.Rotate(Vector3.up, steerAmount, Space.World);
             }
+            else if (seatedUpright)
+            {
+                transform.Rotate(GetGroundSteerYawAxis(), steerAmount, Space.World);
+            }
             else
             {
-                transform.Rotate(0f, steerAmount, 0f, Space.Self);
+                transform.Rotate(Vector3.up, steerAmount, Space.World);
+            }
+
+            if (_isReorienting)
+            {
+                _reorientStartRot = Quaternion.AngleAxis(steerAmount, Vector3.up) * _reorientStartRot;
+                _reorientTargetRot = Quaternion.AngleAxis(steerAmount, Vector3.up) * _reorientTargetRot;
             }
 
             bool acceleratingDrift = !_inputsSuppressedThisFrame
@@ -5449,7 +6142,7 @@ public class CarController : MonoBehaviour
                     if (sideDir.sqrMagnitude > 0.0001f)
                         sideDir.Normalize();
 
-                    float sideMul = Mathf.Lerp(0.5f, 1f, driftCharge);
+                    float sideMul = Mathf.Lerp(0.75f, 1f, driftCharge);
                     // Reduce lateral snap during flip rebuild delay.
                     float sideForceScale = Time.time < _driftFlipBlockUntil ? 0.4f : 1f;
                     rb.AddForce(
@@ -5460,6 +6153,7 @@ public class CarController : MonoBehaviour
         }
 
         if (useAutoAlignToVelocity &&
+            !_isReorienting &&
             !IsPostCrashRecoveryDriving &&
             Mathf.Abs(steeringInput) < 0.001f &&
             rb.velocity.sqrMagnitude > 0.1f)
@@ -5481,6 +6175,9 @@ public class CarController : MonoBehaviour
     private void HandleMovement()
     {
         if (rb == null) return;
+        // Tree bounce and a beast strike own the body for a moment. Throttle here was erasing them.
+        if (Time.time < _fallingTreeSlideUntil || Time.time < _beastStrikeLaunchUntil)
+            return;
 
         // Keyboard + gamepad (via RacingInputReader or legacy)
         bool forwardKey = GetAccelerateKeyOrTrigger();
@@ -5562,7 +6259,7 @@ public class CarController : MonoBehaviour
             bool canHaveSteerTraction =
                 groundedNow &&
                 enableSteerTraction &&
-                !driftButtonHeld &&
+                !DriftHandlingHeld &&
                 !driftPhysicsActive &&
                 (Mathf.Abs(steeringInput) > 0.001f || (!accelerating && !brakingOrReverse));
 
@@ -5703,7 +6400,7 @@ public class CarController : MonoBehaviour
         }
         if (groundedNow && _slopeAssistSmoothed > 1e-4f)
         {
-            float assistAccel = _slopeAssistSmoothed * _currentMalfunctionMultiplier;
+            float assistAccel = _slopeAssistSmoothed * _currentMalfunctionMultiplier * GetSoftCrashThrottleScale();
             if (driftPhysicsActive)
                 assistAccel *= Mathf.Clamp01(driftAccelMultiplier);
             rb.AddForce(assistDir * assistAccel, ForceMode.Acceleration);
@@ -5743,7 +6440,7 @@ public class CarController : MonoBehaviour
 
                 if (brakingDrift)
                 {
-                    float brakeDecel = GetArcadeBrakeDecel() * Mathf.Clamp01(driftBrakeDecelMultiplier);
+                    float brakeDecel = GetArcadeBrakeDecel() * Mathf.Max(0f, driftBrakeDecelMultiplier);
                     if (driftBrakeDecayPerSecond > 0f)
                         brakeDecel += driftBrakeDecayPerSecond;
                     driftClampSpeed -= brakeDecel * driftDt;
@@ -5767,6 +6464,15 @@ public class CarController : MonoBehaviour
                     driftClampSpeed -= decayPerSecond * driftDt;
                 }
 
+                // Pad/ramp speed is real drift speed. Remember it so the slide lock does not
+                // treat the boost as extra to bleed off. Brake still wins and lowers the lock.
+                if (_onBoostSurface && !brakingDrift)
+                {
+                    float boostedSpeed = rb.velocity.magnitude;
+                    driftPeakSpeed = Mathf.Max(driftPeakSpeed, boostedSpeed);
+                    driftClampSpeed = Mathf.Max(driftClampSpeed, boostedSpeed);
+                }
+
                 if (driftClampSpeed < 0f) driftClampSpeed = 0f;
 
                 float currentMag = rb.velocity.magnitude;
@@ -5776,11 +6482,15 @@ public class CarController : MonoBehaviour
 
                 float steerInfluence = Mathf.Clamp01(Mathf.Abs(steeringInput));
                 const float driftAlignStrength = 2f;
-                float blend = Mathf.Clamp01(steerInfluence * driftAlignStrength * Time.fixedDeltaTime * driftFeel);
+                float steerBlend = Mathf.Clamp01(steerInfluence * driftAlignStrength * Time.fixedDeltaTime * driftFeel);
 
-                Vector3 finalDir = (_driftGlideActive && !isDrifting)
-                    ? flatVel
-                    : Vector3.Slerp(flatVel, flatForward, blend);
+                // Raw stick, not the smoothed steer: releasing right should hook toward the nose immediately.
+                float coast01 = 1f - Mathf.Clamp01(Mathf.Abs(_rawSteer));
+                float coastRate = Mathf.Max(0f, driftCoastFacingAlignPerSecond) * driftFeel * coast01;
+                float coastBlend = 1f - Mathf.Exp(-coastRate * Time.fixedDeltaTime);
+                float blend = Mathf.Clamp01(Mathf.Max(steerBlend, coastBlend));
+
+                Vector3 finalDir = Vector3.Slerp(flatVel, flatForward, blend);
 
                 if (finalDir.sqrMagnitude < 0.0001f)
                     finalDir = flatForward;
@@ -5789,6 +6499,19 @@ public class CarController : MonoBehaviour
 
                 float cap = GetCurrentSpeedCap();
                 float driftThrottleCap = cap * Mathf.Clamp01(driftAccelSpeedCapMultiplier);
+
+                // The drift lock remembers entry/peak speed so a slide does not bleed it away.
+                // A slower surface (offroad) lowers the cap and the car. If the lock stays at the
+                // old road speed, coming back onto the road snaps velocity up to that lock.
+                // Follow the cap down only. Throttle and brake still raise or lower speed;
+                // a faster surface must not restore the old lock.
+                if (cap > 0.01f)
+                {
+                    if (driftClampSpeed > cap)
+                        driftClampSpeed = cap;
+                    if (driftPeakSpeed > cap)
+                        driftPeakSpeed = cap;
+                }
 
                 float targetMagnitude;
                 if (brakingDrift)
@@ -5839,7 +6562,7 @@ public class CarController : MonoBehaviour
                     {
                         float sign = Mathf.Sign(steeringInput);
                         Vector3 sideDir = Vector3.Cross(Vector3.up, transform.forward) * sign;
-                        float sideMul = Mathf.Lerp(0.5f, 1f, driftCharge);
+                        float sideMul = Mathf.Lerp(0.75f, 1f, driftCharge);
                         float sideForceScale = Time.time < _driftFlipBlockUntil ? 0.4f : 1f;
                         rb.AddForce(
                             sideDir * driftSideForce * sideMul * sideForceScale * driftFeel * _driftSideForceThrottle01,
@@ -5851,7 +6574,7 @@ public class CarController : MonoBehaviour
     }
 
 
-    private void ConsumeFuel(float amount)
+    private void ConsumeFuel(float amount, bool fromCrash = false)
     {
         if (isOutOfFuel || maxFuel <= 0f) return;
         if (_externalInputLocked) return;
@@ -5891,7 +6614,7 @@ public class CarController : MonoBehaviour
             isOutOfFuel = true;
             Debug.Log("[CarController] Fuel depleted.");
             if (firstEmpty)
-                NotifyOutOfFuelTvFlare();
+                NotifyOutOfFuelTvFlare(fromCrash);
         }
         else
         {
@@ -5989,6 +6712,7 @@ public class CarController : MonoBehaviour
 
             // NEW: Reset ice state when no samples
             _onIceSurface = false;
+            RememberIceMomentum(false);
             _iceDynamicFrictionTarget = 1f;
             _iceStaticFrictionTarget = 1f;
             _iceHandlingTarget = 1f;
@@ -6120,6 +6844,7 @@ public class CarController : MonoBehaviour
 
             // NEW: No ice
             _onIceSurface = false;
+            RememberIceMomentum(false);
             _iceDynamicFrictionTarget = 1f;
             _iceStaticFrictionTarget = 1f;
             _iceHandlingTarget = 1f;
@@ -6146,7 +6871,10 @@ public class CarController : MonoBehaviour
                 avgMaxSpeedMul = Mathf.Max(avgMaxSpeedMul, bestBoostMaxSpeedMul);
             }
 
-            ApplySurfaceMultipliers(avgMaxSpeedMul, avgAccelMul, avgTurnMul, avgDragMul);
+            // Ice is slick: do not lerp the surface cap down to the ice/road standard.
+            // A higher cap from the road you left, or from a boost, stays until asphalt.
+            RememberIceMomentum(iceSamples > 0);
+            ApplySurfaceMultipliers(avgMaxSpeedMul, avgAccelMul, avgTurnMul, avgDragMul, iceSamples > 0);
             currentSteeringDamp = baseSteeringDamp;
             offDefaultFraction = (float)nonDefaultSamples / samplesCounted;
             grassFraction = (float)grassSamplesLocal / samplesCounted;
@@ -6462,6 +7190,7 @@ public class CarController : MonoBehaviour
     private void ApplyGrassToRoadTransitionSpeedPreserve()
     {
         if (rb == null || _inCrash || _flipMashActive || IsPostCrashRecoveryDriving) return;
+        if (fuelFocusSoftCrash && _softCrashAccel01 < 1f) return;
 
         float g = grassFraction;
         float prev = _grassFractionPrevFrame;
@@ -6545,12 +7274,97 @@ public class CarController : MonoBehaviour
     }
 
     /// <summary>
+    /// A boost pad edge or ramp face can stop the car when the contact is off-angle.
+    /// Put the incoming speed back along the surface so the hit does not shed the run.
+    /// </summary>
+    private void PreserveBoostTravelSpeed(bool fromContact, Vector3 contactNormal)
+    {
+        if (rb == null)
+            return;
+        if (isOutOfFuel)
+            return;
+        if (_inCrash || _isReorienting || _flipMashActive || IsPostCrashRecoveryDriving)
+            return;
+        if (GetBrakeKeyOrTrigger())
+            return;
+
+        bool onBoost = fromContact || _onBoostSurface || Time.time < _boostSurfaceHoldUntil;
+        if (!onBoost)
+            return;
+
+        Vector3 pre = _velocityBeforePhysics;
+        float preMag = pre.magnitude;
+        if (preMag < 3.5f)
+            return;
+
+        Vector3 n = Vector3.up;
+        bool lip = false;
+        if (fromContact && contactNormal.sqrMagnitude > 1e-6f)
+        {
+            n = contactNormal.normalized;
+            if (n.y < 0f)
+                n = -n;
+            // Edge and side hits report a wall normal. Keep the run on the horizontal
+            // and add a short climb so the bumper can mount the surface.
+            if (n.y < 0.45f)
+            {
+                lip = true;
+                n = Vector3.up;
+            }
+        }
+        else if (_onBoostRamp && _lastStableGroundNormal.sqrMagnitude > 1e-6f && _lastStableGroundNormal.y >= 0.45f)
+        {
+            n = _lastStableGroundNormal.normalized;
+        }
+
+        Vector3 post = rb.velocity;
+        bool bigLoss = post.magnitude < preMag * 0.75f;
+        if (!lip && post.magnitude >= preMag * 0.9f)
+            return;
+
+        Vector3 dir = Vector3.ProjectOnPlane(pre, n);
+        if (dir.sqrMagnitude < 0.25f)
+            dir = Vector3.ProjectOnPlane(transform.forward, n);
+        if (dir.sqrMagnitude < 1e-6f)
+            return;
+        dir.Normalize();
+
+        float sep = Vector3.Dot(post, n);
+        if (sep < 0f)
+            sep = 0f;
+
+        Vector3 restored = dir * preMag + n * sep;
+        if (lip)
+        {
+            float climb = Mathf.Clamp(preMag * 0.14f, 1.2f, 4.5f);
+            if (restored.y < climb)
+                restored.y = climb;
+        }
+
+        rb.velocity = restored;
+        // A corner clip dumps speed into a spin. A normal ramp climb only needs the speed back.
+        if (bigLoss || lip)
+            rb.angularVelocity *= 0.45f;
+    }
+
+    private static bool IsBoostSurfaceCollider(Collider col)
+    {
+        if (col == null)
+            return false;
+        GroundSurface surface = col.GetComponent<GroundSurface>()
+                                ?? col.GetComponentInParent<GroundSurface>();
+        return surface != null
+            && (surface.surfaceType == SurfaceType.Boost || surface.surfaceType == SurfaceType.Ramp);
+    }
+
+    /// <summary>
     /// Soft help mounting raised road / ramps without rewriting travel onto curb lips.
     /// Cancels hard into-face dig only — does not remap full speed onto a new tangent.
     /// </summary>
     private void AssistOntoDrivePlane()
     {
         if (rb == null) return;
+        if (_inCrash || _isReorienting || _flipMashActive) return;
         if (isDrifting || _driftGlideActive) return;
         if (_onBoostSurface && !_onBoostRamp) return;
         // Grass/road lips: leave PhysX alone — remapping here dumped speed and pitched the car.
@@ -6897,6 +7711,10 @@ public class CarController : MonoBehaviour
             return;
         }
 
+        // Ease onto the landing surface while still airborne so contact is not a snap.
+        if (TryApplyPreLandingAlign(dt))
+            return;
+
         if (BlocksAirOrientation()) return;
         if (!enableAirUprightRecovery || !_airborneForTricks) return;
 
@@ -7149,6 +7967,48 @@ public class CarController : MonoBehaviour
     /// <summary>
     /// Checks if the car is currently on the ground using raycasts from multiple points.
     /// </summary>
+    /// <summary>
+    /// True when the car is sitting on its wheels relative to the ground (or world up).
+    /// Tipped / inverted poses fail this even if <see cref="CheckIfGrounded"/> is true.
+    /// </summary>
+    private bool IsSeatedUprightOnGround()
+    {
+        Vector3 refUp = _lastStableGroundNormal.sqrMagnitude > 1e-8f
+            ? _lastStableGroundNormal.normalized
+            : Vector3.up;
+        float minDot = tippedOverSurfaceUpDotThreshold > 0.01f
+            ? tippedOverSurfaceUpDotThreshold
+            : 0.55f;
+        return Vector3.Dot(transform.up, refUp) >= minDot;
+    }
+
+    /// <summary>
+    /// Out of fuel can yaw while the wheels are down. A side or roof pose cannot.
+    /// </summary>
+    private bool CanTurnOutOfFuel()
+    {
+        Vector3 refUp = Vector3.up;
+        if (CheckIfGrounded() && _lastStableGroundNormal.sqrMagnitude > 1e-8f)
+            refUp = _lastStableGroundNormal.normalized;
+
+        float minDot = tippedOverSurfaceUpDotThreshold > 0.01f
+            ? tippedOverSurfaceUpDotThreshold
+            : 0.55f;
+        return Vector3.Dot(transform.up, refUp) >= minDot;
+    }
+
+    /// <summary>
+    /// Yaw axis while driving on the ground. Uses the surface normal when seated on the wheels
+    /// so ramps still turn correctly.
+    /// </summary>
+    private Vector3 GetGroundSteerYawAxis()
+    {
+        Vector3 n = _lastStableGroundNormal;
+        if (n.sqrMagnitude > 1e-8f)
+            return n.normalized;
+        return Vector3.up;
+    }
+
     private bool CheckIfGrounded()
     {
         if (carCollider == null) return false;
@@ -7189,15 +8049,67 @@ public class CarController : MonoBehaviour
 #endif
         }
 
-        // Require at least 2 points touching ground to be considered grounded
-        return groundHits >= 2;
+        // Require at least 2 points touching ground to be considered grounded.
+        // A tilted landing often only tags 1 AABB ray (or none) until we sit flat —
+        // treat an active stick contact as grounded so we don't stay "airborne" and bounce.
+        if (groundHits >= 2)
+            return true;
+        if (enableLandingStickFlatten
+            && Time.time < _landingStickUntil
+            && (groundHits >= 1 || _landingStickHasContact))
+        {
+            // Stick must not keep the car "grounded" on a ramp-lip clip while still going up —
+            // that runs landing settle and kills the jump.
+            if (!IsLaunchingOffSurface(_landingStickNormal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Crash recovery helper: the 2-point drive grounded check often fails on a side-lying
+    /// car because world-AABB sample points miss the road. A downward probe from the
+    /// collider bounds still sees the surface we're resting on.
+    /// </summary>
+    private bool IsCrashRestingOnGround()
+    {
+        if (carCollider == null) return false;
+
+        Bounds b = carCollider.bounds;
+        float dist = b.extents.y + Mathf.Max(0.35f, groundCheckDistance) + 0.35f;
+        Vector3 origin = b.center;
+        if (TryCrashRestingGroundHit(origin, dist))
+            return true;
+
+        Vector3 fwd = Vector3.ProjectOnPlane(transform.forward, Vector3.up);
+        if (fwd.sqrMagnitude > 1e-4f)
+        {
+            fwd.Normalize();
+            float along = Mathf.Min(0.6f, b.extents.z);
+            if (TryCrashRestingGroundHit(origin + fwd * along, dist))
+                return true;
+            if (TryCrashRestingGroundHit(origin - fwd * along, dist))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool TryCrashRestingGroundHit(Vector3 origin, float dist)
+    {
+        if (!Physics.Raycast(origin, Vector3.down, out RaycastHit hit, dist, groundCheckLayers, QueryTriggerInteraction.Collide))
+            return false;
+        if (hit.collider == null || hit.collider == carCollider)
+            return false;
+        Transform t = hit.collider.transform;
+        return t != transform && !t.IsChildOf(transform);
     }
 
     // Add inside CarController class
     public void ApplyDirectDamage(float hpDamage, float fuelPercentOfMax)
     {
         // Flat HP
-        if (hpDamage > 0f)
+        if (!fuelFocusSoftCrash && hpDamage > 0f)
         {
             currentHP = Mathf.Max(0f, currentHP - hpDamage);
         }
@@ -7206,7 +8118,7 @@ public class CarController : MonoBehaviour
         if (fuelPercentOfMax > 0f)
         {
             float fuelLoss = Mathf.Max(0f, maxFuel * fuelPercentOfMax);
-            ConsumeFuel(fuelLoss);
+            ConsumeFuel(fuelLoss, fromCrash: true);
         }
 
         // If this hit causes death by HP or fuel, keep behavior consistent with your lethal hooks.
@@ -7227,7 +8139,8 @@ public class CarController : MonoBehaviour
         Vector3 contactNormalWS,
         Vector3 hitDirectionWS,
         float impactSpeedOverride = -1f,   // if < 0 => derive from rb speed
-        float fxSeverityOverride01 = -1f   // if < 0 => derive from impactSpeed
+        float fxSeverityOverride01 = -1f,  // if < 0 => derive from impactSpeed
+        UnityEngine.Object questCrashSource = null
     )
     {
         if (rb == null) return;
@@ -7269,14 +8182,14 @@ public class CarController : MonoBehaviour
             impulseMag = Mathf.Min(impulseMag, maxCrashFlingSpeed);
 
         // Crash physics while still "alive", then apply HP/fuel (lethal presentation hooks inside).
-        TriggerCrash(hitDir, crashDuration, impulseMag, torqueMag, sev01, contactPointWS, false);
+        TriggerCrash(hitDir, crashDuration, impulseMag, torqueMag, sev01, contactPointWS, false, questCrashSource: questCrashSource);
         ApplyDirectDamage(hpDamage, fuelPercentOfMax);
     }
 
 
 
 
-    private void ApplySurfaceMultipliers(float maxSpeedMul, float accelMul, float turnMul, float dragMul)
+    private void ApplySurfaceMultipliers(float maxSpeedMul, float accelMul, float turnMul, float dragMul, bool holdMaxSpeedAboveTarget = false)
     {
         float targetTurnMul = Mathf.Max(0f, turnMul);
         if (_smoothedSurfaceTurnMul < 0f)
@@ -7302,11 +8215,12 @@ public class CarController : MonoBehaviour
 
         // Smooth surface transitions to prevent stuttering when the cap drops (e.g. leaving a boost pad).
         // Snap upward immediately so entry onto boost/ramp never lags a low road cap into the speed clamp.
+        // Ice holds a higher cap in place; asphalt is what eases it back down.
         if (_smoothedSurfaceMaxSpeed < 0f || targetMaxSpeed > _smoothedSurfaceMaxSpeed)
         {
             _smoothedSurfaceMaxSpeed = targetMaxSpeed;
         }
-        else
+        else if (!holdMaxSpeedAboveTarget)
         {
             float lerpSpeed = surfaceMaxSpeedLerpRate;
             _smoothedSurfaceMaxSpeed = Mathf.Lerp(_smoothedSurfaceMaxSpeed, targetMaxSpeed, lerpSpeed * Time.fixedDeltaTime);
@@ -7383,7 +8297,214 @@ public class CarController : MonoBehaviour
         if (_inCrash || _flipMashActive)
             return false;
 
+        GrappleHook hook = GetComponent<GrappleHook>();
+        if (hook != null && hook.WantsBoostPresentation)
+            return true;
+
         return _isBoosting || HasAnySpeedBoost || _onBoostSurface;
+    }
+
+    /// <summary>
+    /// Pads, ramps, grapple, and the other speed boosts. Landing from the air does not turn this on.
+    /// </summary>
+    private bool WantsSpeedDepthOfField()
+    {
+        if (isOutOfHP)
+            return false;
+
+        var gm = GameManager_Racing.Instance;
+        if (gm != null && gm.RunEnded)
+            return false;
+
+        if (_inCrash || _flipMashActive || _isReorienting)
+            return false;
+
+        if (_isBoosting || _boostOverrideActive || HasAnySpeedBoost)
+            return true;
+        if (_onBoostSurface)
+            return true;
+
+        GrappleHook hook = GetComponent<GrappleHook>();
+        return hook != null && hook.WantsBoostPresentation;
+    }
+
+    private bool IsBoostLensFlareActive()
+    {
+        if (_isBoosting || HasAnySpeedBoost)
+            return true;
+        if (_landingBoostTimeLeft > 0f)
+            return true;
+        if (_onBoostSurface || Time.time < _boostSurfaceHoldUntil)
+            return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Lens lerps from 0 to <see cref="speedLensAtMax"/> with speed, and to <see cref="boostLensFlare"/> during boosts.
+    /// </summary>
+    private void UpdateSpeedAndBoostLens()
+    {
+        if (_allLensFx == null || _allLensFx.Length == 0)
+            _allLensFx = FindObjectsOfType<ForcefieldPostFXController>();
+        if (_allLensFx == null || _allLensFx.Length == 0)
+            return;
+
+        float dt = Time.deltaTime;
+        var gm = GameManager_Racing.Instance;
+        bool driving = rb != null
+            && !isOutOfHP
+            && !_inCrash
+            && !_flipMashActive
+            && (gm == null || !gm.RunEnded);
+
+        // Crash and an empty tank use the same fades as normal driving, in half the time.
+        bool killLensFast = _inCrash || _isReorienting || _flipMashActive || isOutOfFuel;
+        if (killLensFast)
+        {
+            float fallSmooth = Mathf.Max(1.25f, 1.8f / Mathf.Max(0.01f, speedLensFallPerSecond));
+            _speedLens01 = Mathf.SmoothDamp(_speedLens01, 0f, ref _speedLensFallVel, fallSmooth * 0.5f, Mathf.Infinity, dt);
+            _speedLens01 = Mathf.Clamp01(_speedLens01);
+
+            if (!_boostLensKillFast)
+            {
+                _boostLensKillFast = true;
+                _boostLensFadeFrom = Mathf.Clamp(_boostLens01, 0.0001f, 1f);
+                _boostLensFadeElapsed = 0f;
+                float fullReturn = 2.5f * Mathf.Lerp(0.65f, 1f, _boostLensFadeFrom);
+                _boostLensFadeDuration = fullReturn * 0.5f;
+                _boostLensFadingOut = _boostLens01 > 0.0001f;
+            }
+        }
+        else
+        {
+            _boostLensKillFast = false;
+        }
+
+        if (!killLensFast)
+        {
+        // Speed fraction of the normal road top speed (skills + HP, no boosts). Stable, so it cannot flip-flop.
+        float speedTarget = 0f;
+        if (driving)
+        {
+            float cap = Mathf.Max(0.5f, GetNonBoostedRoadSpeedCap());
+            float planar = Vector3.ProjectOnPlane(rb.velocity, Vector3.up).magnitude;
+            _debugPlanarSpeed = planar;
+            _debugSpeedCap = cap;
+            speedTarget = Mathf.Clamp01(planar / cap);
+        }
+
+        if (speedTarget >= _speedLens01)
+        {
+            _speedLensFallVel = 0f;
+            _speedLens01 = Mathf.MoveTowards(_speedLens01, speedTarget, speedLensRisePerSecond * dt);
+        }
+        else
+        {
+            // Leaving max speed off the road eases out. Crash and empty fuel use the fast path above.
+            float fallSmooth = Mathf.Max(1.25f, 1.8f / Mathf.Max(0.01f, speedLensFallPerSecond));
+            _speedLens01 = Mathf.SmoothDamp(_speedLens01, speedTarget, ref _speedLensFallVel, fallSmooth, Mathf.Infinity, dt);
+        }
+        _speedLens01 = Mathf.Clamp01(_speedLens01);
+        }
+
+        float cruise = speedLensAtMax * _speedLens01;
+
+        bool flare = driving && IsBoostLensFlareActive();
+        if (flare != _lensFlareLogged)
+        {
+            _lensFlareLogged = flare;
+            Debug.Log($"[Lens] boost flare {(flare ? "START" : "END")}  boostLensFlare={boostLensFlare:F2}  speedLensAtMax={speedLensAtMax:F2}  " +
+                      $"isBoosting={_isBoosting} speedBoosts={HasAnySpeedBoost} onPad={_onBoostSurface} landing={_landingBoostTimeLeft > 0f}");
+        }
+        if (!killLensFast && flare)
+        {
+            _boostLensFadingOut = false;
+            float riseRate = 1f / Mathf.Max(0.01f, boostLensEaseIn);
+            _boostLens01 = Mathf.MoveTowards(_boostLens01, 1f, riseRate * dt);
+        }
+        else if (_boostLens01 > 0f || _boostLensFadingOut)
+        {
+            if (!_boostLensFadingOut)
+            {
+                _boostLensFadingOut = true;
+                _boostLensFadeFrom = Mathf.Clamp(_boostLens01, 0.0001f, 1f);
+                _boostLensFadeElapsed = 0f;
+            // Full flares use the whole ease-out. A half-strength flare still gets most of that time
+            // so the return never collapses into a short snap.
+            _boostLensFadeDuration = 2.5f * Mathf.Lerp(0.65f, 1f, _boostLensFadeFrom);
+            }
+
+            _boostLensFadeElapsed += dt;
+            float t = Mathf.Clamp01(_boostLensFadeElapsed / _boostLensFadeDuration);
+            // Smoothstep both ends: slow to leave the boost look, slow to settle on the speed lens.
+            float s = t * t * (3f - 2f * t);
+            _boostLens01 = _boostLensFadeFrom * (1f - s);
+            if (t >= 1f)
+            {
+                _boostLens01 = 0f;
+                _boostLensFadingOut = false;
+            }
+        }
+
+        // Top speed = Speed Lens At Max. Full boost = Boost Lens Flare.
+        // Riding a grapple pull pushes that same flare past 1, up to the flow tier (50% at full).
+        float lensTier = 1f;
+        GrappleHook flowHook = GetComponent<GrappleHook>();
+        if (flowHook != null)
+            lensTier = flowHook.FlowTierScale;
+        float lens = Mathf.Clamp(Mathf.Lerp(cruise, boostLensFlare, _boostLens01 * lensTier), -1f, 1f);
+        if (_boostLens01 >= 0.99f && !_lensFullLogged)
+        {
+            _lensFullLogged = true;
+            var ldStack = UnityEngine.Rendering.VolumeManager.instance?.stack?.GetComponent<UnityEngine.Rendering.Universal.LensDistortion>();
+            Debug.Log($"[Lens] boost flare FULL  lens sent={lens:F2}  URP renders={(ldStack != null ? ldStack.intensity.value : float.NaN):F2}");
+        }
+        else if (_boostLens01 <= 0.01f)
+        {
+            _lensFullLogged = false;
+        }
+        debugSpeed01 = _speedLens01;
+        debugBoost01 = _boostLens01;
+        debugLensToVolume = lens;
+        ForcefieldPostFXController.SetCarLens(lens);
+        for (int i = 0; i < _allLensFx.Length; i++)
+        {
+            ForcefieldPostFXController fx = _allLensFx[i];
+            if (fx == null) continue;
+            fx.SetAdditiveLens(lens);
+            fx.ApplyAdditiveLensNow();
+        }
+    }
+
+    private void OnGUI()
+    {
+        if (!showLensDebugOverlay || !Application.isPlaying) return;
+
+        float rendered = float.NaN;
+        bool renderedActive = false;
+        var stack = UnityEngine.Rendering.VolumeManager.instance != null
+            ? UnityEngine.Rendering.VolumeManager.instance.stack
+            : null;
+        if (stack != null)
+        {
+            var ld = stack.GetComponent<UnityEngine.Rendering.Universal.LensDistortion>();
+            if (ld != null)
+            {
+                rendered = ld.intensity.value;
+                renderedActive = ld.IsActive();
+            }
+        }
+
+        string text =
+            $"speed {_debugPlanarSpeed:F2} / cap {_debugSpeedCap:F2}\n" +
+            $"speed01 {_speedLens01:F2}   boost01 {_boostLens01:F2}\n" +
+            $"lens sent {debugLensToVolume:F2}\n" +
+            $"lens URP renders {rendered:F2} (active {renderedActive})\n" +
+            $"lens controllers found {(_allLensFx != null ? _allLensFx.Length : 0)}";
+        GUI.color = Color.black;
+        GUI.Label(new Rect(11, 11, 520, 110), text);
+        GUI.color = Color.yellow;
+        GUI.Label(new Rect(10, 10, 520, 110), text);
     }
 
     private void SyncBoostPresentationState()
@@ -7718,6 +8839,7 @@ public class CarController : MonoBehaviour
         _recentCrashRootTime[rootId] = Time.time;
         _perColliderCrashTime[colliderId] = Time.time;
         _closeCallTracking.Remove(rootId);
+        StampCloseCallCrash(collision.collider);
 
         return true;
     }
@@ -7737,6 +8859,8 @@ public class CarController : MonoBehaviour
             return false;
         // Diving projectiles should still crash even if the normal looks "up".
         if (other.GetComponentInParent<ThrownObstacle>() != null)
+            return false;
+        if (other.GetComponentInParent<GorillaThrownProp>() != null)
             return false;
 
         int layerBit = 1 << other.gameObject.layer;
@@ -7877,7 +9001,7 @@ public class CarController : MonoBehaviour
         float torqueMag = clampedForFx * torquePerUnitSpeed;
 
         // Let the central crash handler do physics + HP/Fuel + cooldown, etc.
-        TriggerCrash(hitDirection, crashDuration, impulseMag, torqueMag, sev01, contactPointWS, damageWindowOpen);
+        TriggerCrash(hitDirection, crashDuration, impulseMag, torqueMag, sev01, contactPointWS, damageWindowOpen, questCrashSource: otherRoot);
     }
 
     // True if we're meaningfully rolled/pitched (even slightly)
@@ -7896,6 +9020,17 @@ public class CarController : MonoBehaviour
         float roll = Mathf.DeltaAngle(0f, e.z);
 
         return Mathf.Abs(pitch) > 1.0f || Mathf.Abs(roll) > 1.0f;
+    }
+
+    /// <summary>
+    /// Crash settle: only play the upright tween when the car is actually on its side
+    /// or roof. On-wheels landings keep whatever heading they have — no track-forward snap.
+    /// </summary>
+    private bool NeedsCrashReorientAnimation()
+    {
+        Vector3 up = SampleGroundUpForReorient();
+        // ~25° off the ground normal. Small landing wobble is still "upright."
+        return Vector3.Dot(transform.up, up) < 0.90f;
     }
 
     private void ChooseMashFaceButton()
@@ -8229,12 +9364,12 @@ public class CarController : MonoBehaviour
         try
         {
             // Coin friend lives outside the car in most setups.
-            bool coinFriendEquipped = questMgr == null || questMgr.IsItemEquipped(RacingQuestRunItem.CoinFriend);
-            if (coinFriendEquipped)
+            bool grappleEquipped = questMgr == null || questMgr.IsItemEquipped(RacingQuestRunItem.GrappleHook);
+            if (grappleEquipped)
             {
-                var friend = FindObjectOfType<CoinCollectingFriend>(true);
-                if (friend != null)
-                    friend.ResetCooldownNow();
+                var hook = GetComponent<GrappleHook>();
+                if (hook != null)
+                    hook.ResetCooldownNow();
             }
         }
         catch { /* swallow */ }
@@ -8348,6 +9483,8 @@ public class CarController : MonoBehaviour
             {
                 if (rb != null)
                     rb.position += Vector3.up * flipUprightLift;
+                if (Quaternion.Angle(_reorientStartRot, _reorientTargetRot) < 6f)
+                    CompleteCrashReorientation();
             }
             else
             {
@@ -8390,6 +9527,7 @@ public class CarController : MonoBehaviour
 
     private void ApplyDamageDegradationToPerformance()
     {
+        if (fuelFocusSoftCrash) return;
         if (!_statsInitialized) return;
         if (maxHP <= 0f) return;
 
@@ -8425,7 +9563,347 @@ public class CarController : MonoBehaviour
             accel = Mathf.Max(accel, minimumAccelerationFloor);
         else if (useSmoothMalfunction && _currentMalfunctionMultiplier < 1f)
             accel = Mathf.Max(accel, minimumAccelerationFloor * 0.35f);
-        return accel;
+        return accel * GetSoftCrashThrottleScale();
+    }
+
+    /// <summary>
+    /// 0 right after a hit, easing back to 1. Held throttle climbs back instead of
+    /// refilling the lost speed on the same frame.
+    /// </summary>
+    private float GetSoftCrashThrottleScale()
+    {
+        if (!fuelFocusSoftCrash || _softCrashAccel01 >= 1f)
+            return 1f;
+
+        float t = Mathf.Clamp01(_softCrashAccel01);
+        t = t * t * (3f - 2f * t);
+        return t;
+    }
+
+    private void TickSoftCrashAccelRamp()
+    {
+        if (!fuelFocusSoftCrash || _softCrashAccel01 >= 1f)
+            return;
+
+        float dur = _softCrashRampDuration > 0.01f ? _softCrashRampDuration : softCrashAccelRampSeconds;
+        dur = Mathf.Max(0.05f, dur);
+        _softCrashAccel01 = Mathf.MoveTowards(_softCrashAccel01, 1f, Time.fixedDeltaTime / dur);
+    }
+
+    /// <summary>True while the fuel-focus test is on (no HP, drive through obstacles).</summary>
+    public bool FuelFocusSoftCrash => fuelFocusSoftCrash;
+
+    /// <summary>True during the brief window after a drive-through hit, while speed is still coming back.</summary>
+    public bool IsSoftCrashSpeedLoss => fuelFocusSoftCrash && _softCrashAccel01 < 1f;
+
+    public GameObject SoftCrashDestroyVfx => softCrashDestroyVfx;
+
+    /// <summary>
+    /// Fuel-focus hit on traffic: hop the NPC the same way as a prop, before the
+    /// forcefield or the NPC's own crash can delete it.
+    /// </summary>
+    private bool TryThrowNpcSoftCrash(Collider other, Vector3 contactPoint, float impactSpeed)
+    {
+        if (!fuelFocusSoftCrash || other == null)
+            return false;
+
+        NPCTrafficCar npc = other.GetComponentInParent<NPCTrafficCar>();
+        if (npc == null)
+            return false;
+
+        int rootId = npc.transform.root.GetInstanceID();
+        // The NPC's own overlap probe often launches the hop before this callback.
+        // That path already applied the slowdown, so don't shed speed a second time.
+        if (!npc.SoftCrashConsumed)
+        {
+            impactSpeed = Mathf.Max(impactSpeed, minImpactSpeed);
+            float severity = Mathf.InverseLerp(minImpactSpeed, Mathf.Max(minImpactSpeed + 0.01f, maxImpactSpeed), impactSpeed);
+            ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, severity, npc);
+            npc.LaunchFromCarSoftCrash(GetSoftCrashLaunchDirection(npc.transform.position), softCrashDestroyVfx);
+        }
+
+        int colliderId = other.GetInstanceID();
+        _recentCrashRootTime[rootId] = Time.time;
+        _perColliderCrashTime[colliderId] = Time.time;
+        _closeCallTracking.Remove(rootId);
+        StampCloseCallCrash(other);
+        return true;
+    }
+
+    /// <summary>
+    /// Planar direction a soft-crash prop should hop. Uses speed from before the contact
+    /// so a same-frame bounce does not fling the prop back at the car.
+    /// </summary>
+    public Vector3 GetSoftCrashLaunchDirection(Vector3 obstacleWorldPos)
+    {
+        Vector3 travel = _velocityBeforePhysics;
+        travel.y = 0f;
+        Vector3 toward = obstacleWorldPos - transform.position;
+        toward.y = 0f;
+        if (travel.sqrMagnitude < 0.36f || (toward.sqrMagnitude > 0.01f && Vector3.Dot(travel, toward) < 0f))
+            travel = toward.sqrMagnitude > 0.01f ? toward : transform.forward;
+        travel.y = 0f;
+        if (travel.sqrMagnitude < 1e-6f)
+            travel = Vector3.forward;
+        return travel.normalized;
+    }
+
+    public void SpawnSoftCrashDestroyVfx(Vector3 worldPos)
+    {
+        if (softCrashDestroyVfx == null)
+            return;
+
+        GameObject fx = Instantiate(softCrashDestroyVfx, worldPos, softCrashDestroyVfx.transform.rotation);
+        Destroy(fx, 6f);
+    }
+
+    /// <summary>
+    /// A falling trunk hit the car. Same tree you knocked down, or any other falling tree.
+    /// Returns false when this contact is not a falling tree.
+    /// </summary>
+    private bool TryApplyFallingTreeSoftCrash(Collision collision, Collider hitCol, Vector3 contactPoint, float impactSpeed)
+    {
+        if (hitCol == null || rb == null)
+            return false;
+
+        Rigidbody otherBody = hitCol.attachedRigidbody;
+        if (otherBody == null || otherBody == rb)
+            return false;
+
+        var fall = hitCol.GetComponentInParent<TreeFallController>();
+        if (fall == null || !fall.IsFalling)
+            return false;
+
+        var racing = fall.GetComponent<RacingObstacle>();
+        if (racing == null || racing.Type != ObstacleTyping.Tree)
+            return false;
+
+        ApplyFallingTreeKnockback(racing, contactPoint, impactSpeed);
+        return true;
+    }
+
+    /// <summary>
+    /// Hard bounce off a tree. Used for the first hit that topples it and for a trunk that falls onto the car.
+    /// </summary>
+    private void ApplyFallingTreeKnockback(RacingObstacle racing, Vector3 contactPoint, float impactSpeed)
+    {
+        if (racing == null || rb == null)
+            return;
+
+        int id = racing.GetInstanceID();
+        if (_fallingTreeReactedId == id)
+            return;
+
+        _fallingTreeReactedId = id;
+        _fallingTreeBounceTarget = racing;
+
+        ApplyFuelFocusSoftCrash(
+            contactPoint,
+            Mathf.Max(impactSpeed, maxImpactSpeed * 0.85f),
+            1f,
+            racing);
+
+        // Bounce back along the way the car came in. Forward shove was driving through the trunk.
+        Vector3 travel = _velocityBeforePhysics;
+        travel.y = 0f;
+        if (travel.sqrMagnitude < 0.36f)
+        {
+            Vector3 nose = transform.forward;
+            nose.y = 0f;
+            if (nose.sqrMagnitude < 1e-6f)
+                nose = Vector3.forward;
+            travel = nose;
+        }
+        travel.Normalize();
+        Vector3 bounce = -travel;
+
+        Vector3 planar = bounce * (Mathf.Max(0f, fallingTreePushSpeed) * 0.5f);
+
+        const float bounceSeconds = 0.1f;
+        _fallingTreeSlideVelocity = planar;
+        _fallingTreeSlideUntil = Time.time + bounceSeconds;
+        _softCrashAccel01 = 0f;
+        _softCrashRampDuration = Mathf.Max(0.05f, fallingTreeSoftCrashRampSeconds * 0.5f);
+
+        float vertical = rb.velocity.y;
+        if (vertical > 0.35f)
+            vertical = 0.15f;
+        rb.velocity = new Vector3(planar.x, vertical, planar.z);
+        rb.angularVelocity = Vector3.zero;
+        rb.position += bounce * 0.675f;
+        racing.BraceFallingTrunkHit(this, bounceSeconds);
+    }
+
+    /// <summary>
+    /// Destroy-and-drive-through: keep the pre-hit direction, shed speed by hit severity,
+    /// and stay upright. Throttle ramps back in so held accelerate does not erase the loss immediately.
+    /// </summary>
+    public void ApplyFuelFocusSoftCrash(Vector3 contactPoint, float impactSpeed, float severity01 = -1f, UnityEngine.Object questCrashSource = null)
+    {
+        if (!fuelFocusSoftCrash || rb == null)
+            return;
+
+        Vector3 incoming = _velocityBeforePhysics;
+        float vertical = incoming.y;
+        Vector3 planar = new Vector3(incoming.x, 0f, incoming.z);
+        if (planar.sqrMagnitude < 0.36f)
+        {
+            Vector3 nose = transform.forward;
+            nose.y = 0f;
+            if (nose.sqrMagnitude < 1e-6f)
+                nose = Vector3.forward;
+            planar = nose.normalized * Mathf.Max(impactSpeed, minImpactSpeed);
+        }
+
+        float severity = severity01 >= 0f
+            ? Mathf.Clamp01(severity01)
+            : Mathf.InverseLerp(minImpactSpeed, Mathf.Max(minImpactSpeed + 0.01f, maxImpactSpeed), impactSpeed);
+
+        float keep = Mathf.Lerp(softCrashSpeedKeepAtLightHit, softCrashSpeedKeepAtHeavyHit, severity);
+        planar *= Mathf.Clamp01(keep);
+
+        // The solver may already have popped the car off the prop. Stay planted.
+        if (vertical > 0.35f)
+            vertical = 0.15f;
+
+        if (isOutOfFuel)
+        {
+            // A small shove off the prop. Do not snap travel back onto the old heading.
+            Vector3 away = transform.position - contactPoint;
+            away.y = 0f;
+            if (away.sqrMagnitude < 1e-4f)
+                away = -planar;
+            if (away.sqrMagnitude < 1e-4f)
+                away = -transform.forward;
+            away.Normalize();
+
+            Vector3 bumped = planar * 0.82f + away * Mathf.Clamp(impactSpeed * 0.12f, 0.8f, 2.6f);
+            float hop = Mathf.Clamp(vertical, 0.25f, 1.25f);
+            rb.velocity = new Vector3(bumped.x, hop, bumped.z);
+            rb.freezeRotation = false;
+        }
+        else
+        {
+            rb.velocity = new Vector3(planar.x, vertical, planar.z);
+            rb.angularVelocity = Vector3.zero;
+            rb.freezeRotation = true;
+        }
+
+        _softCrashAccel01 = 0f;
+        _softCrashRampDuration = Mathf.Lerp(softCrashAccelRampSeconds * 0.3f, softCrashAccelRampSeconds, severity);
+
+        // End the drift and throw away its boost. A button that is still held
+        // does not restart the drift or pay out the charge.
+        _crashKilledDriftHeldBoost = true;
+        _softCrashBlockDriftUntilRelease = true;
+        ClearDriftStateForCrashOrReorient();
+        if (_activeBoostIsDrift || _overrideIsDriftBoost || HasSpeedBoost(BOOST_ID_DRIFT))
+        {
+            _isBoosting = false;
+            _isPostBoost = false;
+            _boostTimer = 0f;
+            _postBoostTimer = 0f;
+            _activeBoostIsDrift = false;
+            _activeBoostMaxMult = 1f;
+            ClearBoostOverride();
+            RemoveSpeedBoost(BOOST_ID_DRIFT);
+        }
+
+        // Same crash fuel loss as the old tumble. HP stays untouched in this mode.
+        ApplyCrashHpAndFuelFromSeverity(severity);
+
+        PlayCrashSfx(crashClipDefault, contactPoint, crashSfxVolume * Mathf.Lerp(0.35f, 0.7f, severity));
+        GameManager_Racing.Instance?.PlayObstacleHitSlowMo(severity);
+        if (Camera.main != null)
+        {
+            float shake = Mathf.Lerp(0.08f, 0.24f, severity);
+            Camera.main.GetComponent<CameraFollow>()?.StartShake(0.1f, shake, 8, 40f);
+        }
+
+        CountObstacleQuestCrash(questCrashSource);
+    }
+
+    /// <summary>
+    /// Beast strike: keep flying along the hit for a short hop. Driving code must not steer it back.
+    /// </summary>
+    public void ApplyBeastStrikeLaunch(Vector3 planarDir, float speed)
+    {
+        if (rb == null)
+            return;
+
+        planarDir.y = 0f;
+        if (planarDir.sqrMagnitude < 0.0001f)
+            planarDir = transform.forward;
+        planarDir.Normalize();
+
+        float launch = Mathf.Max(14f, speed);
+        _beastStrikePlanar = planarDir * launch;
+        _beastStrikeLaunchUntil = Time.time + 0.42f;
+        rb.velocity = _beastStrikePlanar + Vector3.up * 7.5f;
+        rb.angularVelocity = Vector3.zero;
+        rb.freezeRotation = true;
+        rb.position += planarDir * 0.4f;
+    }
+
+    void HoldBeastStrikeLaunch()
+    {
+        if (rb == null || Time.time >= _beastStrikeLaunchUntil)
+            return;
+
+        Vector3 velocity = rb.velocity;
+        rb.velocity = new Vector3(_beastStrikePlanar.x, velocity.y, _beastStrikePlanar.z);
+        rb.angularVelocity = Vector3.zero;
+        rb.freezeRotation = true;
+    }
+
+    /// <summary>
+    /// Counts one quest crash per target. Child colliders and a collision-plus-trigger pair
+    /// on the same obstacle, car, or creature share one id so they only add a single point.
+    /// </summary>
+    private void CountObstacleQuestCrash(UnityEngine.Object source)
+    {
+        int id = QuestCrashSourceId(source);
+        float window = Mathf.Max(0.2f, crashDamageCooldown > 0f ? crashDamageCooldown : 0.35f);
+        if (id == 0)
+        {
+            if (Time.time - _obstacleQuestAnonymousTime < 0.05f)
+                return;
+            _obstacleQuestAnonymousTime = Time.time;
+        }
+        else
+        {
+            if (_obstacleQuestCrashTime.TryGetValue(id, out float last) && Time.time - last < window)
+                return;
+            _obstacleQuestCrashTime[id] = Time.time;
+        }
+
+        RacingQuestUnlockManager.Instance?.RecordObstacleCollision(1);
+    }
+
+    private static int QuestCrashSourceId(UnityEngine.Object source)
+    {
+        if (source == null)
+            return 0;
+
+        Component component = source as Component;
+        if (component == null && source is GameObject go)
+            component = go.transform;
+        if (component != null)
+        {
+            TrackCreature creature = component.GetComponentInParent<TrackCreature>();
+            if (creature != null)
+                return creature.GetInstanceID();
+
+            RacingObstacle obstacle = component.GetComponentInParent<RacingObstacle>();
+            if (obstacle != null)
+                return obstacle.GetInstanceID();
+
+            NPCTrafficCar npc = component.GetComponentInParent<NPCTrafficCar>();
+            if (npc != null)
+                return npc.GetInstanceID();
+        }
+
+        return source.GetInstanceID();
     }
 
     /// <summary>
@@ -8453,6 +9931,162 @@ public class CarController : MonoBehaviour
 
         // Unity's linear drag decelerates proportional to speed; cancel only the forward component while accelerating.
         rb.AddForce(forward * (activeDrag * forwardSpeed), ForceMode.Acceleration);
+    }
+
+    /// <summary>
+    /// Arcade pre-land: while descending, ease the car toward the surface before contact.
+    /// Other racers/skate games do this so wheels are already aimed down — no snap, no corner bounce.
+    /// Does not pull the car into the ground.
+    /// </summary>
+    private bool TryApplyPreLandingAlign(float dt)
+    {
+        if (!enableLandingStickFlatten || rb == null || dt <= 0f)
+            return false;
+        if (BlocksDrivingOrientation())
+            return false;
+        if (_trickStickActive)
+            return false;
+
+        float maxDist = Mathf.Max(0.5f, preLandAlignDistance);
+        Vector3 landingUp = ResolveGroundUp(GetGroundCastOrigin(), maxDist, out float groundDist);
+        if (float.IsPositiveInfinity(groundDist) || groundDist > maxDist)
+            return false;
+
+        Vector3 n = landingUp.sqrMagnitude > 1e-8f ? landingUp.normalized : Vector3.up;
+        // Still going up off the ramp — leave the jump alone.
+        if (IsLaunchingOffSurface(n))
+            return false;
+
+        float proximity = 1f - Mathf.Clamp01(groundDist / maxDist);
+        proximity = proximity * proximity * (3f - 2f * proximity);
+        float speed = preLandAlignSpeed + airUprightNearGroundBoost * proximity;
+        if (speed <= 0.01f)
+            return false;
+
+        AlignToUpVectorPreserveYaw(n, speed, dt);
+        return true;
+    }
+
+    /// <summary>
+    /// Cancel bounce along the ground normal. Orientation is already eased in the air.
+    /// </summary>
+    private void SettleLandingOntoSurface(Vector3 groundNormal)
+    {
+        if (!enableLandingStickFlatten || rb == null)
+            return;
+
+        groundNormal = groundNormal.sqrMagnitude > 1e-8f ? groundNormal.normalized : Vector3.up;
+        _landingStickNormal = groundNormal;
+        _landingStickUntil = Time.time + Mathf.Max(0.02f, landingStickSeconds);
+        StickVelocityToSurface(groundNormal);
+    }
+
+    private void StickVelocityToSurface(Vector3 groundNormal)
+    {
+        if (rb == null)
+            return;
+
+        groundNormal = groundNormal.sqrMagnitude > 1e-8f ? groundNormal.normalized : Vector3.up;
+        if (IsLaunchingOffSurface(groundNormal))
+            return;
+
+        Vector3 v = rb.velocity;
+        float along = Vector3.Dot(v, groundNormal);
+        if (along > 0f)
+            rb.velocity = v - groundNormal * along;
+        rb.angularVelocity = Vector3.zero;
+    }
+
+    /// <summary>
+    /// True while still leaving a ramp/lip. Landing-stick and takeoff-pop must not run —
+    /// they strip along the contact normal and flatten the jump (Y hits 0, then gravity).
+    /// </summary>
+    private bool IsLaunchingOffSurface(Vector3 surfaceNormal)
+    {
+        if (rb == null)
+            return false;
+
+        Vector3 n = surfaceNormal.sqrMagnitude > 1e-8f ? surfaceNormal.normalized : Vector3.up;
+        Vector3 v = rb.velocity;
+        float away = Vector3.Dot(v, n);
+        if (away > LaunchAwayAlongNormal)
+            return true;
+        if (v.y > LaunchUpSpeed && away > 0.2f)
+            return true;
+        return false;
+    }
+
+    private bool ShouldAbsorbLandingContact()
+    {
+        if (rb != null && IsLaunchingOffSurface(Vector3.up))
+            return false;
+        if (Time.time < _landingStickUntil)
+            return true;
+        if (!_wasGroundedLastFrame)
+            return true;
+        if (_airborneContinuousTime > 0.08f && (rb == null || rb.velocity.y < LaunchAwayAlongNormal))
+            return true;
+        return false;
+    }
+
+    private bool IsDriveSurfaceCollider(Collider col)
+    {
+        if (col == null || col == carCollider)
+            return false;
+
+        int bit = 1 << col.gameObject.layer;
+        if ((bit & groundCheckLayers) != 0)
+            return true;
+        if ((bit & groundLayers) != 0)
+            return true;
+        if (col.GetComponentInParent<GroundSurface>() != null)
+            return true;
+        if (col.GetComponentInParent<ProceduralTrackGenerator>() != null)
+            return true;
+        return false;
+    }
+
+    private static Vector3 UpwardContactNormal(Collision collision)
+    {
+        Vector3 n = Vector3.up;
+        if (collision != null && collision.contactCount > 0)
+            n = collision.GetContact(0).normal;
+        if (n.sqrMagnitude < 1e-8f)
+            return Vector3.up;
+        n.Normalize();
+        if (Vector3.Dot(n, Vector3.up) < 0f)
+            n = -n;
+        return n;
+    }
+
+    private void AbsorbGroundLandingContact(Collision collision)
+    {
+        if (!enableLandingStickFlatten || rb == null || collision == null)
+            return;
+        if (_inCrash || _flipMashActive || _isReorienting || IsPostCrashRecoveryDriving)
+            return;
+        if (!ShouldAbsorbLandingContact())
+            return;
+        if (!IsDriveSurfaceCollider(collision.collider)
+            && !IsDriveableObstacleTopContact(collision.collider, UpwardContactNormal(collision)))
+            return;
+
+        Vector3 n = UpwardContactNormal(collision);
+        // Walls / roofs / buried-nose plants are not "sit flat and drive" landings.
+        if (Vector3.Dot(n, Vector3.up) < flattenInsteadOfCrashUpDotMin)
+            return;
+        // Road/terrain seam or curb lip — sticking here kills along-track speed.
+        if (n.y < DriveSurfaceStickMinNormalY)
+            return;
+        if (Vector3.Dot(transform.up, n) < flattenInsteadOfCrashUpDotMin)
+            return;
+        if (Mathf.Abs(Vector3.Dot(transform.forward, n)) > badLandingForwardNormalDotMax)
+            return;
+
+        _landingStickNormal = n;
+        _landingStickUntil = Time.time + Mathf.Max(0.02f, landingStickSeconds);
+        _landingStickHasContact = true;
+        StickVelocityToSurface(n);
     }
 
     private bool TrySampleLandingGroundNormal(out Vector3 groundNormal)
@@ -8499,7 +10133,23 @@ public class CarController : MonoBehaviour
         // Don't soft-crash mid boost-ramp climb — that retains ~32% speed and feels like a full stop.
         if (_onBoostSurface || Time.time < _boostSurfaceHoldUntil)
             return false;
-        return !IsOrientationAcceptableForLanding(groundNormal, carUp, carForward);
+        if (IsOrientationAcceptableForLanding(groundNormal, carUp, carForward))
+            return false;
+
+        groundNormal = groundNormal.sqrMagnitude > 1e-8f ? groundNormal.normalized : Vector3.up;
+        carUp = carUp.sqrMagnitude > 1e-8f ? carUp.normalized : Vector3.up;
+        carForward = carForward.sqrMagnitude > 1e-8f ? carForward.normalized : transform.forward;
+
+        // Mild trick/ramp tilts: sit flat and keep momentum instead of bouncing or tumbling.
+        if (enableLandingStickFlatten)
+        {
+            float upAlign = Vector3.Dot(carUp, groundNormal);
+            float fwdAlign = Mathf.Abs(Vector3.Dot(carForward, groundNormal));
+            if (upAlign >= flattenInsteadOfCrashUpDotMin && fwdAlign <= badLandingForwardNormalDotMax)
+                return false;
+        }
+
+        return true;
     }
 
     private void TriggerBadLandingCrash(Vector3 groundNormal, Vector3 carUp)
@@ -8517,13 +10167,15 @@ public class CarController : MonoBehaviour
 
         bool damageWindowOpen = Time.time >= _nextCrashAllowedTime;
         TriggerCrash(groundNormal, crashDuration, 0f, 0f, sev01, contact, damageWindowOpen,
-            softLandingCrash: true, softLandingCarUp: carUp, softLandingGroundNormal: groundNormal);
+            softLandingCrash: true, softLandingCarUp: carUp, softLandingGroundNormal: groundNormal,
+            countObstacleQuest: false);
     }
 
     /// <summary>
-    /// Boost ramps gravity-cancel and shove along the slope. At the lip that leftover energy
-    /// leaves as a pop off the surface — strip velocity along the ramp normal so the exit is
-    /// ballistic along the slope instead of a floaty hang.
+    /// Boost ramps gravity-cancel and shove along the slope. At the lip a little leftover
+    /// energy pops off the surface — peel a small along-normal pop, but never the jump itself.
+    /// Full along-normal strip (especially on a flattening lip, or a steep held normal after
+    /// the car has already flattened) zeros or inverts Y so the trick goes flat then falls.
     /// </summary>
     private void StripBoostRampTakeoffPop()
     {
@@ -8535,14 +10187,23 @@ public class CarController : MonoBehaviour
             ? _heldBoostDriveNormal
             : _lastStableGroundNormal;
         if (n.sqrMagnitude < 1e-8f)
-            n = Vector3.up;
-        else
-            n.Normalize();
+            return;
+        n.Normalize();
+
+        // Flattening lip: along-normal *is* the jump. Leave it.
+        if (n.y >= FlatBoostNormalMinY)
+            return;
 
         Vector3 v = rb.velocity;
         float away = Vector3.Dot(v, n);
-        if (away > 0f)
-            rb.velocity = v - n * away;
+        if (away <= 0.35f)
+            return;
+
+        float strip = Mathf.Min(away, BoostRampTakeoffPopMaxStrip);
+        Vector3 stripped = v - n * strip;
+        if (v.y > 0f)
+            stripped.y = Mathf.Max(stripped.y, v.y * 0.92f);
+        rb.velocity = stripped;
     }
 
     /// <summary>
@@ -8559,7 +10220,8 @@ public class CarController : MonoBehaviour
             || _inCrash
             || _flipMashActive
             || _isReorienting
-            || IsPostCrashRecoveryDriving;
+            || IsPostCrashRecoveryDriving
+            || isOutOfFuel;
 
         if (!groundedNow)
         {
@@ -8604,6 +10266,17 @@ public class CarController : MonoBehaviour
         // Detect landing: was airborne last frame, grounded now
         if (!_wasGroundedLastFrame && groundedNow)
         {
+            TrySampleLandingGroundNormal(out Vector3 launchCheckNormal);
+            if (IsLaunchingOffSurface(launchCheckNormal))
+            {
+                // Trick / lip clip while still going up — do not settle or reset airtime.
+                _wasGroundedLastFrame = false;
+                if (!_inCrash)
+                    _isGrounded = false;
+                _landingStickHasContact = false;
+                return;
+            }
+
             _lastLandedTime = Time.time;
             float airTimeAtLanding = _airborneContinuousTime;
             _airborneContinuousTime = 0f;
@@ -8616,7 +10289,7 @@ public class CarController : MonoBehaviour
             else
                 _driftGroundFeel01 = 1f;
 
-            TrySampleLandingGroundNormal(out Vector3 landingNormal);
+            Vector3 landingNormal = launchCheckNormal;
             bool badLanding = ShouldCrashForBadLanding(
                 landingNormal,
                 airTimeAtLanding,
@@ -8626,7 +10299,7 @@ public class CarController : MonoBehaviour
             _trickSessionThisJump = false;
             ResetAirTrickRotationState();
 
-            if (badLanding)
+            if (badLanding && !isOutOfFuel)
             {
                 TriggerBadLandingCrash(landingNormal, _airborneLandingUpSnapshot);
             }
@@ -8642,6 +10315,8 @@ public class CarController : MonoBehaviour
             }
             else
             {
+                SettleLandingOntoSurface(landingNormal);
+
                 // Soft handoff into ground steer traction — grip ramps via existing blend-in rates
                 // instead of appearing when a timed landing straighten window dies.
                 _steerTractionBlend = 0f;
@@ -8667,27 +10342,32 @@ public class CarController : MonoBehaviour
                     _landingBoostDuration = landingBoostDuration;
                     _landingBoostTargetMagnitude = _takeoffHorizSpeed * landingBoostStrength;
 
-                    // Immediate velocity injection: landing often kills velocity, so restore horizontal speed so the car keeps going fast
+                    // Restore along-surface speed. Never keep collision bounce along the ground normal.
                     float targetSpeed = _takeoffHorizSpeed * landingBoostStrength;
-                    Vector3 currentHoriz = Vector3.ProjectOnPlane(rb.velocity, Vector3.up);
-                    float currentSpeed = currentHoriz.magnitude;
+                    Vector3 n = landingNormal.sqrMagnitude > 1e-8f ? landingNormal.normalized : Vector3.up;
+                    Vector3 currentTan = Vector3.ProjectOnPlane(rb.velocity, n);
+                    float currentSpeed = currentTan.magnitude;
                     if (currentSpeed < targetSpeed - 0.1f)
                     {
-                        // Prefer travel / takeoff dir when turning so boost doesn't yank mid-turn to the nose.
                         Vector3 injectDir = currentSpeed > 0.1f
-                            ? currentHoriz.normalized
+                            ? currentTan.normalized
                             : (_takeoffHorizDir.sqrMagnitude > 1e-6f
-                                ? Vector3.ProjectOnPlane(_takeoffHorizDir, Vector3.up).normalized
-                                : Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized);
+                                ? Vector3.ProjectOnPlane(_takeoffHorizDir, n).normalized
+                                : Vector3.ProjectOnPlane(transform.forward, n).normalized);
+                        if (injectDir.sqrMagnitude < 0.001f)
+                            injectDir = Vector3.ProjectOnPlane(transform.forward, n);
                         if (injectDir.sqrMagnitude < 0.001f)
                             injectDir = transform.forward;
                         injectDir.Normalize();
 
-                        float currentForwardSpeed = Vector3.Dot(currentHoriz, injectDir);
+                        float currentForwardSpeed = Vector3.Dot(currentTan, injectDir);
                         float newForwardSpeed = Mathf.Max(currentForwardSpeed, targetSpeed);
-                        Vector3 lateral = currentHoriz - injectDir * currentForwardSpeed;
-                        Vector3 newHoriz = injectDir * newForwardSpeed + lateral;
-                        rb.velocity = new Vector3(newHoriz.x, rb.velocity.y, newHoriz.z);
+                        Vector3 lateral = currentTan - injectDir * currentForwardSpeed;
+                        rb.velocity = injectDir * newForwardSpeed + lateral;
+                    }
+                    else
+                    {
+                        rb.velocity = currentTan;
                     }
                 }
 
@@ -8745,10 +10425,15 @@ public class CarController : MonoBehaviour
 
         UpdateDriftGroundFeel(groundedNow, dt);
 
+        // Bounce is killed in OnCollisionEnter/Stay (after PhysX). Do not project
+        // velocity here or a takeoff during the stick window would get its jump stripped.
+
         // Update grounded state for next frame (CRITICAL - this was missing in normal flow!)
         _wasGroundedLastFrame = groundedNow;
         if (!_inCrash)
             _isGrounded = groundedNow;
+
+        _landingStickHasContact = false;
     }
 
     /// <summary>True when the player is actively steering/drifting — landing straighten must not fight them.</summary>
@@ -9142,6 +10827,29 @@ public class CarController : MonoBehaviour
         return CrashSeverityCalculator.Compute(_crashSeverityConfig, inp, legacy, out _);
     }
 
+
+    /// <summary>
+    /// Collision callbacks run after the solver. Recover the velocity the contact removed
+    /// so a forcefield pass-through does not leave the car bounced or stopped.
+    /// </summary>
+    private void RestoreVelocityUndoneByContact(Collision collision)
+    {
+        if (rb == null || collision == null)
+            return;
+
+        Vector3 pre = _velocityBeforePhysics;
+        if (pre.sqrMagnitude < 1f)
+        {
+            float mass = Mathf.Max(0.01f, rb.mass);
+            pre = rb.velocity - collision.impulse / mass;
+        }
+        if (pre.sqrMagnitude < 1f)
+            return;
+
+        float postAlong = Vector3.Dot(rb.velocity, pre.normalized);
+        if (postAlong < pre.magnitude * 0.85f)
+            rb.velocity = pre;
+    }
     private void OnCollisionEnter(Collision collision)
     {
         if (rb == null)
@@ -9154,30 +10862,43 @@ public class CarController : MonoBehaviour
         if (_isReorienting)
             return;
 
+        // Tilted landings used to bounce because freezeRotation cannot roll a corner hit
+        // onto the wheels. Pre-land already eased orientation; here we only cancel the pop.
+        ResolveDriveSurfaceSnag(collision);
+        if (IsBoostSurfaceCollider(collision.collider))
+            PreserveBoostTravelSpeed(true, UpwardContactNormal(collision));
+        if (enableLandingStickFlatten)
+            AbsorbGroundLandingContact(collision);
+
         // TrackObstacleBounceBack already runs ApplyExternalCrashDamage from its own OnCollisionEnter.
         // Running the full car crash pipeline here too applies the same impact twice (double TriggerCrash / FX / severity).
         if (collision.collider.GetComponentInParent<TrackObstacleBounceBack>() != null)
+            return;
+        if (collision.collider.GetComponentInParent<GorillaThrownProp>() != null)
+            return;
+
+        Vector3 npcContact = collision.contactCount > 0
+            ? collision.GetContact(0).point
+            : collision.collider.bounds.center;
+        if (TryThrowNpcSoftCrash(collision.collider, npcContact, collision.relativeVelocity.magnitude))
             return;
 
         // === FORCEFIELD / FINISH-PORTAL PROTECTION ===
         // Finish portal: always skip crash and try to fling the obstacle.
         // Normal forcefield: only skip if it actually intercepts/consumes this hit.
-        if (_forcefield != null && _forcefield.IsArmed)
+        // The solver has already stopped or bounced the car, so put the pre-contact
+        // velocity back or the car ricochets off a prop it should drive through.
+        if (_forcefield != null && ((1 << collision.gameObject.layer) & crashLayers) != 0)
         {
-            if (((1 << collision.gameObject.layer) & crashLayers) != 0)
-            {
-                if (_forcefield.IsFinishPortalShield)
-                {
-                    _forcefield.TryInterceptObstacleForOverlapHit(collision.collider);
-                    return;
-                }
+            bool portal = _forcefield.IsFinishPortalShield;
+            bool intercepted = false;
+            if (_forcefield.IsArmed)
+                intercepted = _forcefield.TryInterceptObstacleForOverlapHit(collision.collider);
 
-                if (_forcefield.TryInterceptObstacleForOverlapHit(collision.collider))
-                {
-                    Debug.Log($"[CarController] Forcefield launched {collision.gameObject.name} - crash skipped");
-                    return;
-                }
-                // Not intercepted by the forcefield -> treat as a normal crash below.
+            if (portal || intercepted || _forcefield.WasJustLaunched(collision.collider))
+            {
+                RestoreVelocityUndoneByContact(collision);
+                return;
             }
         }
 
@@ -9230,6 +10951,35 @@ public class CarController : MonoBehaviour
         if (hitRollingLog != null)
             impactSpeed = Mathf.Max(impactSpeed, minImpactSpeed);
 
+        // Log stays a physics tumble, not a flip. Handled here so TriggerCrash never runs.
+        if (fuelFocusSoftCrash && hitRollingLog != null)
+        {
+            if (!hitRollingLog.SoftCrashConsumed)
+                hitRollingLog.HitPlayerSoftCrash(this, contactPointEarly, impactSpeed);
+
+            int logId = hitRollingLog.GetInstanceID();
+            _recentCrashRootTime[logId] = Time.time;
+            _perColliderCrashTime[colliderId] = Time.time;
+            _closeCallTracking.Remove(logId);
+            StampCloseCallCrash(hitCol);
+            return;
+        }
+
+        // A tree already mid-fall used to keep crushing the car into a wipe.
+        // Shove clear, then take a longer soft-crash slowdown so the wall gains.
+        if (fuelFocusSoftCrash && TryApplyFallingTreeSoftCrash(collision, hitCol, contactPointEarly, impactSpeed))
+            return;
+
+        // Beast hits are not gated by crash layers. The body lives on Wall and used to
+        // bounce the car off with no soft-crash slowdown.
+        var hitCreatureCollision = collision.collider.GetComponentInParent<TrackCreature>();
+        if (hitCreatureCollision != null && hitCreatureCollision.IsLargeCreature && fuelFocusSoftCrash
+            && hitCreatureCollision.BehaviorType == CreatureBehaviorType.Aggressive)
+        {
+            hitCreatureCollision.NotifyFuelFocusPlayerHit(this, contactPointEarly, Mathf.Max(impactSpeed, minImpactSpeed));
+            return;
+        }
+
         if (impactSpeed < minImpactSpeed)
             return;
 
@@ -9239,7 +10989,6 @@ public class CarController : MonoBehaviour
         // See OnTriggerEnter: only the aggressive beast crashes the car (handled by
         // TrackCreature.CausePlayerCrash). Non-aggressive creatures (bugs/critters) must not run the
         // car crash pipeline, otherwise splatting one wrongly shows the crash popup.
-        var hitCreatureCollision = collision.collider.GetComponentInParent<TrackCreature>();
         if (hitCreatureCollision != null && !hitCreatureCollision.IsLargeCreature)
             return;
 
@@ -9273,7 +11022,11 @@ public class CarController : MonoBehaviour
 
         // --- skip crash logic if obstacle has active forcefield immunity ---
         var immunity = collision.collider.GetComponentInParent<LaunchImmunityMarker>();
-        if (immunity != null && immunity.IsImmune) return;
+        if (immunity != null && immunity.IsImmune)
+        {
+            RestoreVelocityUndoneByContact(collision);
+            return;
+        }
 
         bool damageWindowOpen = Time.time >= _nextCrashAllowedTime;
 
@@ -9299,6 +11052,7 @@ public class CarController : MonoBehaviour
             hitDir = (transform.position - collision.transform.position).normalized;
         }
 
+        var racingHit = hitCol.GetComponentInParent<RacingObstacle>();
         Rigidbody otherRb = collision.collider.attachedRigidbody;
         // Static props: use the collider's transform (or RB transform), not .root — root is often the whole track chunk
         // and lossy scale / CrashObstacleIdentity on the rock are wrong, which drove severity to the minimum.
@@ -9306,6 +11060,79 @@ public class CarController : MonoBehaviour
         float impactForLegacy = Mathf.Clamp(impactSpeed, minImpactSpeed, maxImpactSpeed);
         float legacySeverity = Mathf.InverseLerp(minImpactSpeed, maxImpactSpeed, impactForLegacy);
         float severity = ResolveCrashSeverity(impactSpeed, obstacleRootForSeverity, otherRb, contactNormal, legacySeverity, 1f, collision);
+
+        if (fuelFocusSoftCrash && hitNpcTraffic)
+        {
+            var npcHit = collision.collider.GetComponentInParent<NPCTrafficCar>();
+            if (npcHit != null && !npcHit.SoftCrashConsumed)
+            {
+                ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, severity, npcHit);
+                npcHit.LaunchFromCarSoftCrash(
+                    GetSoftCrashLaunchDirection(npcHit.transform.position),
+                    softCrashDestroyVfx);
+            }
+
+            int npcRootId = collision.collider.transform.root.GetInstanceID();
+            _recentCrashRootTime[npcRootId] = Time.time;
+            _perColliderCrashTime[colliderId] = Time.time;
+            _closeCallTracking.Remove(npcRootId);
+            StampCloseCallCrash(collision.collider);
+            return;
+        }
+
+        bool softCrashProp = fuelFocusSoftCrash
+            && racingHit != null
+            && !hitNpcTraffic
+            && collision.collider.GetComponentInParent<TrackCreature>() == null;
+        if (softCrashProp)
+        {
+            if (!racingHit.SoftCrashConsumed)
+            {
+                Vector3 launchDir = GetSoftCrashLaunchDirection(racingHit.transform.position);
+                if (racingHit.Type == ObstacleTyping.Tree)
+                {
+                    racingHit.ToppleFromCarSoftCrash(launchDir, impactSpeed);
+                    ApplyFallingTreeKnockback(racingHit, contactPoint, impactSpeed);
+                }
+                else
+                {
+                    ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, severity, racingHit);
+                    racingHit.LaunchFromCarSoftCrash(launchDir, softCrashDestroyVfx);
+                }
+            }
+
+            int softRootId = collision.collider.transform.root.GetInstanceID();
+            _recentCrashRootTime[softRootId] = Time.time;
+            _perColliderCrashTime[colliderId] = Time.time;
+            _closeCallTracking.Remove(softRootId);
+            StampCloseCallCrash(collision.collider);
+            return;
+        }
+
+        // Turret body with no RacingObstacle still used the flip crash. Shots are handled on the projectile.
+        var shooterBody = hitCol.GetComponentInParent<TrackSideShooterObstacle>();
+        if (fuelFocusSoftCrash && shooterBody != null)
+        {
+            ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, severity, shooterBody);
+            Vector3 shooterLaunch = GetSoftCrashLaunchDirection(shooterBody.transform.position);
+            SoftCrashHop.Begin(shooterBody.gameObject, shooterLaunch, softCrashDestroyVfx, 0, this);
+
+            int shooterId = shooterBody.GetInstanceID();
+            _recentCrashRootTime[shooterId] = Time.time;
+            _perColliderCrashTime[colliderId] = Time.time;
+            _closeCallTracking.Remove(shooterId);
+            StampCloseCallCrash(hitCol);
+            return;
+        }
+
+        if (racingHit != null
+            && (racingHit.Type == ObstacleTyping.Rock || racingHit.Type == ObstacleTyping.Tree))
+        {
+            hitDir = ResolvePropCrashPushDirection(
+                collision.collider,
+                contactPoint,
+                rb != null ? rb.velocity : Vector3.zero);
+        }
 
         ScreenFlashManager.Damage();
 
@@ -9333,6 +11160,7 @@ public class CarController : MonoBehaviour
         _recentCrashRootTime[rootId] = Time.time;
         _perColliderCrashTime[colliderId] = Time.time;  // NEW: per-collider tracking
         _closeCallTracking.Remove(rootId);
+        StampCloseCallCrash(collision.collider);
 
         if (damageWindowOpen)
         {
@@ -9346,6 +11174,7 @@ public class CarController : MonoBehaviour
             _lastCrashSeverity = Mathf.Max(_lastCrashSeverity, severity);
             _crashCount++;
             _crashSeveritySum += severity;
+            CountObstacleQuestCrash(collision.collider);
 
             ApplyCrashHpAndFuelFromSeverity(severity);
 
@@ -9381,7 +11210,78 @@ public class CarController : MonoBehaviour
             _rollingLogUpImpulse = logUp;
         }
 
-        TriggerCrash(hitDir, crashDuration, impulseMag, torqueMag, severity, contactPoint, damageWindowOpen);
+        TriggerCrash(hitDir, crashDuration, impulseMag, torqueMag, severity, contactPoint, damageWindowOpen, questCrashSource: collision.collider);
+    }
+
+    private void OnCollisionStay(Collision collision)
+    {
+        if (fuelFocusSoftCrash && collision != null)
+            TryApplyFallingTreeSoftCrash(collision, collision.collider, transform.position, collision.relativeVelocity.magnitude);
+
+        ResolveDriveSurfaceSnag(collision);
+        if (IsBoostSurfaceCollider(collision.collider))
+            PreserveBoostTravelSpeed(true, UpwardContactNormal(collision));
+
+        if (!enableLandingStickFlatten || rb == null || collision == null)
+            return;
+        if (Time.time >= _landingStickUntil)
+            return;
+        if (_inCrash || _flipMashActive || _isReorienting || IsPostCrashRecoveryDriving)
+            return;
+        if (!IsDriveSurfaceCollider(collision.collider)
+            && !IsDriveableObstacleTopContact(collision.collider, UpwardContactNormal(collision)))
+            return;
+
+        Vector3 n = UpwardContactNormal(collision);
+        if (Vector3.Dot(n, Vector3.up) < flattenInsteadOfCrashUpDotMin)
+            return;
+        if (n.y < DriveSurfaceStickMinNormalY)
+            return;
+        if (IsLaunchingOffSurface(n))
+            return;
+
+        _landingStickNormal = n;
+        _landingStickHasContact = true;
+        StickVelocityToSurface(n);
+    }
+
+    /// <summary>
+    /// Road mesh chunks and terrain lips have knife-edge contacts. PhysX reports a sideways
+    /// normal; landing-stick used to project that out of velocity and the car felt stuck
+    /// on the asphalt. Cancel only the into-face bite and keep traveling.
+    /// </summary>
+    private void ResolveDriveSurfaceSnag(Collision collision)
+    {
+        if (rb == null || collision == null || collision.contactCount == 0)
+            return;
+        if (_inCrash || _isReorienting || _flipMashActive)
+            return;
+        if (!IsDriveSurfaceCollider(collision.collider))
+            return;
+
+        Vector3 v = rb.velocity;
+        bool changed = false;
+        int n = collision.contactCount;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 normal = collision.GetContact(i).normal;
+            if (normal.sqrMagnitude < 1e-8f)
+                continue;
+            normal.Normalize();
+            if (normal.y < 0f)
+                normal = -normal;
+            if (normal.y >= DriveSurfaceStickMinNormalY)
+                continue;
+
+            float into = Vector3.Dot(v, normal);
+            if (into >= -0.08f)
+                continue;
+            v -= normal * into;
+            changed = true;
+        }
+
+        if (changed)
+            rb.velocity = v;
     }
 
     private void ForceStopCloseCallEffects()
@@ -9587,8 +11487,46 @@ public class CarController : MonoBehaviour
         if (IsCrashInvulnerable)
             return;
 
+        // Projectile trigger and this callback both see the shot. DeliverHit applies one soft crash.
+        var shooterShot = other.GetComponentInParent<SideShooterProjectile>();
+        if (shooterShot != null)
+        {
+            shooterShot.DeliverHit(this);
+            StampCloseCallCrash(other);
+            return;
+        }
+
+        if (fuelFocusSoftCrash)
+        {
+            var logTrigger = other.GetComponentInParent<RollingLogAlongTrack>();
+            if (logTrigger != null)
+            {
+                Vector3 logContact = other.ClosestPoint(transform.position);
+                float logSpeed = rb != null ? rb.velocity.magnitude : 0f;
+                logSpeed = Mathf.Max(logSpeed, logTrigger.CurrentScriptedSpeed, minImpactSpeed);
+                if (!logTrigger.SoftCrashConsumed)
+                    logTrigger.HitPlayerSoftCrash(this, logContact, logSpeed);
+                StampCloseCallCrash(other);
+                return;
+            }
+        }
+
+        Vector3 npcTriggerContact = other.bounds.ClosestPoint(transform.position);
+        float npcTriggerSpeed = rb != null ? rb.velocity.magnitude : 0f;
+        if (TryThrowNpcSoftCrash(other, npcTriggerContact, npcTriggerSpeed))
+            return;
+
         var immunity = other.GetComponentInParent<LaunchImmunityMarker>();
         if (immunity != null && immunity.IsImmune) return;
+
+        var hitCreatureTrigger = other.GetComponentInParent<TrackCreature>();
+        if (hitCreatureTrigger != null && hitCreatureTrigger.IsLargeCreature && fuelFocusSoftCrash
+            && hitCreatureTrigger.BehaviorType == CreatureBehaviorType.Aggressive)
+        {
+            float speed = rb != null ? rb.velocity.magnitude : 0f;
+            hitCreatureTrigger.NotifyFuelFocusPlayerHit(this, other.ClosestPoint(transform.position), Mathf.Max(speed, minImpactSpeed));
+            return;
+        }
 
         if (((1 << other.gameObject.layer) & crashLayers) == 0)
             return;
@@ -9597,7 +11535,6 @@ public class CarController : MonoBehaviour
         // car via TrackCreature.CausePlayerCrash, while bugs/critters are simply splatted (run-over
         // popup + coins). Only the beast should produce a crash popup, so skip the car crash
         // pipeline for any non-aggressive creature to avoid the wrong "crash" popup on a splat.
-        var hitCreatureTrigger = other.GetComponentInParent<TrackCreature>();
         if (hitCreatureTrigger != null && !hitCreatureTrigger.IsLargeCreature)
             return;
 
@@ -9629,23 +11566,15 @@ public class CarController : MonoBehaviour
             return;
 
         // Targeted forcefield / finish-portal protection (see OnCollisionEnter).
-        if (_forcefield != null && _forcefield.IsArmed)
+        if (_forcefield != null && ((1 << other.gameObject.layer) & crashLayers) != 0)
         {
-            if (((1 << other.gameObject.layer) & crashLayers) != 0)
-            {
-                if (_forcefield.IsFinishPortalShield)
-                {
-                    _forcefield.TryInterceptObstacleForOverlapHit(other);
-                    return;
-                }
+            bool portal = _forcefield.IsFinishPortalShield;
+            bool intercepted = false;
+            if (_forcefield.IsArmed)
+                intercepted = _forcefield.TryInterceptObstacleForOverlapHit(other);
 
-                if (_forcefield.TryInterceptObstacleForOverlapHit(other))
-                {
-                    Debug.Log($"[CarController] Forcefield launched {other.name} - crash skipped");
-                    return;
-                }
-                // Not intercepted -> fall through to normal crash handling.
-            }
+            if (portal || intercepted || _forcefield.WasJustLaunched(other))
+                return;
         }
 
         // === NEW: PER-COLLIDER CRASH COOLDOWN ===
@@ -9683,6 +11612,25 @@ public class CarController : MonoBehaviour
         float legacySeverity = Mathf.InverseLerp(minImpactSpeed, maxImpactSpeed, impactForLegacy);
         float severity = ResolveCrashSeverity(impactSpeed, obstacleRootForSeverity, otherRb, approxNormal, legacySeverity, 1f, null);
 
+        if (fuelFocusSoftCrash && hitNpcTrafficTrigger)
+        {
+            var npcHit = other.GetComponentInParent<NPCTrafficCar>();
+            if (npcHit != null && !npcHit.SoftCrashConsumed)
+            {
+                ApplyFuelFocusSoftCrash(contactPoint, impactSpeed, severity, npcHit);
+                npcHit.LaunchFromCarSoftCrash(
+                    GetSoftCrashLaunchDirection(npcHit.transform.position),
+                    softCrashDestroyVfx);
+            }
+
+            int npcRootId = other.transform.root.GetInstanceID();
+            _recentCrashRootTime[npcRootId] = Time.time;
+            _perColliderCrashTime[colliderId] = Time.time;
+            _closeCallTracking.Remove(npcRootId);
+            StampCloseCallCrash(other);
+            return;
+        }
+
         var gm = GameManager_Racing.Instance;
         if (gm != null && damageWindowOpen)
             gm.OnCarCrash(impactSpeed, severity);
@@ -9699,6 +11647,7 @@ public class CarController : MonoBehaviour
 
         int rootId = other.transform.root.GetInstanceID();
         _recentCrashRootTime[rootId] = Time.time;
+        StampCloseCallCrash(other);
         _perColliderCrashTime[colliderId] = Time.time;
         _closeCallTracking.Remove(rootId);
 
@@ -9715,6 +11664,7 @@ public class CarController : MonoBehaviour
             _lastCrashSeverity = Mathf.Max(_lastCrashSeverity, severity);
             _crashCount++;
             _crashSeveritySum += severity;
+            CountObstacleQuestCrash(other);
 
             ApplyCrashHpAndFuelFromSeverity(severity);
 
@@ -9738,7 +11688,7 @@ public class CarController : MonoBehaviour
             return;
         }
 
-        TriggerCrash(hitDir, crashDuration, impulseMag, torqueMag, severity, contactPoint, damageWindowOpen);
+        TriggerCrash(hitDir, crashDuration, impulseMag, torqueMag, severity, contactPoint, damageWindowOpen, questCrashSource: other);
     }
 
     private void UpdateCrashReorientation(float dt)
@@ -9758,15 +11708,15 @@ public class CarController : MonoBehaviour
         }
 
         _reorientElapsed += dt;
-        float t = Mathf.Clamp01(_reorientElapsed / reorientDuration);
-
+        float duration = Mathf.Max(0.05f, _reorientDurationThis);
+        float t = Mathf.Clamp01(_reorientElapsed / duration);
         Quaternion newRot = Quaternion.Slerp(_reorientStartRot, _reorientTargetRot, t);
         if (rb != null)
             rb.MoveRotation(newRot);
         else
             transform.rotation = newRot;
 
-        if (t >= 1f)
+        if (t >= 1f || Quaternion.Angle(newRot, _reorientTargetRot) <= 0.4f)
             CompleteCrashReorientation();
     }
 
@@ -9858,14 +11808,16 @@ public class CarController : MonoBehaviour
         return planar.sqrMagnitude <= threshold * threshold;
     }
 
-    /// <summary>Out of fuel/HP and no meaningful planar motion — block yaw input (coast-to-stop may still steer).</summary>
+    /// <summary>Out of HP: no scripted yaw. Out of fuel keeps steering until the void wall consumes the car.</summary>
     private bool BlocksSteeringWhenDeadAndStopped()
     {
-        return (isOutOfFuel || isOutOfHP) && IsStoppedForRunEnd;
+        return isOutOfHP;
     }
 
     private void TryStartRunEndMashIfReady()
     {
+        if (GameManager_Racing.Instance != null && GameManager_Racing.Instance.IsVoidConsumeEnding)
+            return;
         if (_runEndMashOffered) return;
         if (!IsStoppedForRunEndMash()) return;
 
@@ -9899,7 +11851,7 @@ public class CarController : MonoBehaviour
             finalGaugeDrain *= _skillDrainMultiplier;
             _mashGaugeValue = Mathf.Max(0f, _mashGaugeValue - finalGaugeDrain * dt);
 
-            if (!_isRunEndMash && mashDrainsHealth)
+            if (!_isRunEndMash && mashDrainsHealth && !fuelFocusSoftCrash)
             {
                 float baseHealthDrain = Mathf.Lerp(mashHealthDrainAtMinSeverity, mashHealthDrainAtMaxSeverity, severity);
                 float healthCrashBonus = _crashCount * mashHealthDrainPerCrash;
@@ -10252,6 +12204,56 @@ public class CarController : MonoBehaviour
         Destroy(go, deathVFXLifetime);
     }
 
+    /// <summary>
+    /// Final results-screen explosion: unlocks the rigidbody and kicks the wreck
+    /// up and backward. Speeds are VelocityChange (m/s and rad/s).
+    /// </summary>
+    public void ApplyDeathExplosionLaunch(
+        float upSpeed,
+        float planarSpeed,
+        float tumbleSpeed,
+        float yawSpin,
+        float directionJitter)
+    {
+        if (rb == null)
+            return;
+
+        _resultsWreckActive = true;
+        _isReorienting = false;
+        _flipMashActive = false;
+        _isRunEndMash = false;
+        _hpDeathGrassEffectActive = false;
+        ClearEndOfRunDrivingState();
+        ReleaseHandsOffDrivingPhysics(resetDragToDefaults: true);
+        rb.WakeUp();
+
+        Vector3 planar = -transform.forward;
+        planar.y = 0f;
+        if (planar.sqrMagnitude < 0.0001f)
+            planar = -Vector3.forward;
+        planar.Normalize();
+
+        float jitter = Mathf.Clamp01(directionJitter);
+        if (jitter > 0.001f)
+        {
+            Vector3 rand = new Vector3(UnityEngine.Random.Range(-1f, 1f), 0f, UnityEngine.Random.Range(-1f, 1f));
+            if (rand.sqrMagnitude < 0.0001f)
+                rand = transform.right;
+            rand.Normalize();
+            planar = Vector3.Slerp(planar, rand, jitter).normalized;
+        }
+
+        Vector3 kick = planar * Mathf.Max(0f, planarSpeed) + Vector3.up * Mathf.Max(0f, upSpeed);
+        rb.AddForce(kick, ForceMode.VelocityChange);
+
+        float side = UnityEngine.Random.value < 0.5f ? -1f : 1f;
+        Vector3 torque =
+            transform.right * Mathf.Max(0f, tumbleSpeed) +
+            Vector3.up * (Mathf.Max(0f, yawSpin) * side) +
+            transform.forward * (Mathf.Max(0f, tumbleSpeed) * 0.45f * -side);
+        rb.AddTorque(torque, ForceMode.VelocityChange);
+    }
+
     public void PlayDeathVFXExtra()
     {
         if (deathVFX == null) return;
@@ -10395,6 +12397,12 @@ public class CarController : MonoBehaviour
 
     private void UpdateDamageVFXImmediate()
     {
+        if (fuelFocusSoftCrash)
+        {
+            ForceDisableDamageSmokeVFXImmediate();
+            return;
+        }
+
         if (!damageSmokeVFX) return;
 
         if (_damageSmokeRootGO == null && _damageSmokeSystems == null)
@@ -10448,7 +12456,8 @@ public class CarController : MonoBehaviour
         float intensity,
         float frequency,
         float maxDistance,
-        float fullIntensityDistance = 0f)
+        float fullIntensityDistance = 0f,
+        float holdSeconds = 0f)
     {
         if (intensity <= 0f || frequency <= 0f || maxDistance <= 0f) return;
         if (Instance == null) return;
@@ -10457,11 +12466,29 @@ public class CarController : MonoBehaviour
         float d = Vector3.Distance(Instance.transform.position, sourceWorldPos);
         if (d > maxDistance) return;
 
-        float t = 1f - Mathf.InverseLerp(fullIntensityDistance, maxDistance, d);
-        float amp = intensity * Mathf.Clamp01(t) * Instance.screenShakeGlobalMultiplier;
+        float proximity = 1f - Mathf.InverseLerp(fullIntensityDistance, maxDistance, d);
+        proximity = Mathf.Clamp01(proximity);
+        // Squared so a threat is heavy up close and falls off before the far edge.
+        float amp = intensity * proximity * proximity * Instance.screenShakeGlobalMultiplier;
 
         Instance._shakeAmp = Mathf.Max(Instance._shakeAmp, amp);
         Instance._shakeFreq = Mathf.Max(Instance._shakeFreq, frequency);
+
+        if (holdSeconds <= 0f)
+            return;
+
+        float until = Time.time + holdSeconds;
+        if (until >= Instance._shakeHoldUntil)
+        {
+            Instance._shakeHoldUntil = until;
+            Instance._shakeHoldAmp = amp;
+            Instance._shakeHoldFreq = frequency;
+        }
+        else if (amp > Instance._shakeHoldAmp)
+        {
+            Instance._shakeHoldAmp = amp;
+            Instance._shakeHoldFreq = Mathf.Max(Instance._shakeHoldFreq, frequency);
+        }
     }
 
 
@@ -10469,6 +12496,22 @@ public class CarController : MonoBehaviour
     /// <summary>World velocity magnitude (m/s). Used by in-game HUD speedometer (<see cref="UIManager_Racing"/>).</summary>
     public float CurrentSpeed => rb != null ? rb.velocity.magnitude : 0f;
     public float EffectiveMaxSpeed => effectiveMaxSpeed;
+
+    /// <summary>
+    /// Top speed on normal asphalt after upgrades, before ice, pads, or momentary boosts.
+    /// Drive audio treats this as "full" pitch so the mix does not have to be retuned when the cap changes.
+    /// </summary>
+    public float DefaultSurfaceMaxSpeed
+    {
+        get
+        {
+            var mgr = RacingSkillTreeManager.Instance;
+            float value = mgr != null
+                ? mgr.ApplyStatChain(baseMaxSpeed, SkillType.MaxSpeed_Add, SkillType.MaxSpeed_Mul)
+                : baseMaxSpeed;
+            return Mathf.Max(0.01f, value);
+        }
+    }
     public bool IsOutOfFuel => isOutOfFuel;
     public bool IsOutOfHP => isOutOfHP;
             
@@ -10480,12 +12523,14 @@ public class CarController : MonoBehaviour
     public bool IsPostCrashRecovery => IsPostCrashRecoveryDriving;
     public float CrashReorientDuration => Mathf.Max(0.01f, reorientDuration);
     public float CrashReorientProgress01 =>
-        _isReorienting && reorientDuration > 0.0001f
-            ? Mathf.Clamp01(_reorientElapsed / reorientDuration)
+        _isReorienting && _reorientDurationThis > 0.0001f
+            ? Mathf.Clamp01(_reorientElapsed / _reorientDurationThis)
             : 0f;
     public float PostCrashRecoveryWindow => PostCrashRecoverySeconds;
     public float PostCrashRecoveryRemaining => Mathf.Max(0f, _postCrashRecoveryUntil - Time.time);
     public bool IsGrounded => _isGrounded;
+    public float VerticalSpeed => rb != null ? rb.velocity.y : 0f;
+    public float AirborneSeconds => _airborneContinuousTime;
 
     /// <summary>
     /// 0 when nearly settled, 1 when still clearly sliding/falling. Used to keep crash FX
@@ -10518,10 +12563,35 @@ public class CarController : MonoBehaviour
     public float DriftCharge => (_inCrash || _isReorienting) ? 0f : driftCharge;
     public bool IsDrifting => isDrifting && !_inCrash && !_isReorienting;
 
+    /// <summary>Raw drift button this frame (not gated by speed / grounded / charge).</summary>
+    public bool IsDriftButtonHeld => driftButtonHeld && !_inCrash && !_isReorienting;
+
+    /// <summary>
+    /// Drift button for handling. The raw press is still tracked when Drift is locked,
+    /// but it must not loosen grip or redirect air travel until the skill is unlocked.
+    /// </summary>
+    private bool DriftHandlingHeld => driftUnlocked && driftButtonHeld;
+
+    /// <summary>True when the Drift skill is unlocked, or drift unlock is not required.</summary>
+    public bool IsDriftUnlocked => driftUnlocked;
+
     /// <summary>
     /// Current left/right steer strength 0–1 (smoothed gameplay steer). Used by camera lag tightening.
     /// </summary>
     public float SteerIntensity => (_inCrash || _isReorienting) ? 0f : Mathf.Clamp01(Mathf.Abs(steeringInput));
+
+    /// <summary>
+    /// Current left/right steer sign (+1 / -1), or 0 if not steering.
+    /// </summary>
+    public int SteerDirectionSign
+    {
+        get
+        {
+            if (_inCrash || _isReorienting) return 0;
+            if (Mathf.Abs(steeringInput) <= 0.001f) return 0;
+            return steeringInput > 0f ? 1 : -1;
+        }
+    }
 
     /// <summary>
     /// How hard the player is currently steering into the drift (0–1). Falls when the stick
@@ -10560,6 +12630,9 @@ public class CarController : MonoBehaviour
     /// so camera tilt direction stays latched until drift ends or direction changes.
     /// </summary>
     public int DriftSteerDirectionSign => IsDrifting ? _driftCurrentSteerSign : 0;
+
+    /// <summary>-1..1 drift direction that eases through center on a fresh or opposite turn.</summary>
+    public float DriftSignedTurn => (_inCrash || _isReorienting) ? 0f : _driftSignedTurn;
 
     // ── Drift-held boost (hold drift + steer → release for boost) — UI meter ──
 
@@ -10661,6 +12734,34 @@ public class CarController : MonoBehaviour
         _activeSpeedBoosts.Add(entry);
 
         Debug.Log($"[SpeedBoost] Added boost '{id}': value={maxSpeedValue:F2}, duration={duration:F2}s, rampDown={rampDownFraction:P0}, isMultiplier={isMultiplier}");
+    }
+
+    /// <summary>
+    /// Changes an existing boost's peak without restarting its clock.
+    /// Pass remainingTime of 0 or more to cut the tail short (a grapple that snaps early).
+    /// </summary>
+    public void SetSpeedBoostPeak(string id, float maxSpeedValue, float remainingTime = -1f, float rampDownFraction = -1f)
+    {
+        if (string.IsNullOrEmpty(id))
+            return;
+
+        for (int i = 0; i < _activeSpeedBoosts.Count; i++)
+        {
+            if (_activeSpeedBoosts[i].id != id)
+                continue;
+
+            SpeedBoostEntry boost = _activeSpeedBoosts[i];
+            boost.maxSpeedIncrease = Mathf.Max(0f, maxSpeedValue);
+            if (remainingTime >= 0f)
+            {
+                boost.remainingTime = remainingTime;
+                boost.totalDuration = Mathf.Max(0.05f, remainingTime);
+            }
+            if (rampDownFraction >= 0f)
+                boost.rampDownStartFraction = Mathf.Clamp01(rampDownFraction);
+            _activeSpeedBoosts[i] = boost;
+            return;
+        }
     }
 
     /// <summary>

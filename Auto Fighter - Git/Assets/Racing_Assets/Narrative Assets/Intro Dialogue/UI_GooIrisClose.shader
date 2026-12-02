@@ -8,6 +8,7 @@ Shader "UI/GooIrisClose"
 
         [Header(Iris)]
         _HoleRadius ("Hole Radius", Range(-0.2, 2.0)) = 1.2
+        _HoleCenter ("Hole Center", Vector) = (0.5, 0.5, 0, 0)
         _Aspect ("Screen Aspect (Width / Height)", Range(0.25, 8)) = 1.777
         _EdgeSoftness ("Edge Softness", Range(0.001, 0.08)) = 0.012
 
@@ -101,6 +102,7 @@ Shader "UI/GooIrisClose"
 
             float _AnimTime;
             float _HoleRadius;
+            float4 _HoleCenter;
             float _Aspect;
             float _EdgeSoftness;
             float _WarpAmount;
@@ -162,11 +164,17 @@ Shader "UI/GooIrisClose"
                 float2 p = IN.uv * 2.0 - 1.0;
                 p.x *= aspect;
 
-                // Distance to cover screen corners in this aspect-corrected space.
-                float cornerDist = length(float2(aspect, 1.0));
+                float2 centerUV = saturate(_HoleCenter.xy);
+                float2 c = centerUV * 2.0 - 1.0;
+                c.x *= aspect;
+
+                // Cover the farthest screen corner from the hole so offset holes still seal.
+                float cornerDist = max(
+                    max(length(float2(-aspect, -1.0) - c), length(float2(aspect, -1.0) - c)),
+                    max(length(float2(-aspect,  1.0) - c), length(float2(aspect,  1.0) - c)));
                 float hole = _HoleRadius * cornerDist;
 
-                float r = length(p);
+                float r = length(p - c);
                 // Positive outside the hole (black), negative inside (see-through).
                 float sdf = r - hole;
 
@@ -181,15 +189,17 @@ Shader "UI/GooIrisClose"
                 float2 dUV = p * _DetailScale + float2(-t * _DetailSpeed * 0.9, t * _DetailSpeed * 0.6);
                 float n2 = Fbm2(dUV) * 2.0 - 1.0;
 
-                float warp = (n1 * _WarpAmount + n2 * _DetailAmount) * edgeMask;
+                // Kill edge warp as the iris seals so blobs cannot open a gap at the rim.
+                float sealWarp = saturate((_HoleRadius - 0.02) / 0.12);
+                float warp = (n1 * _WarpAmount + n2 * _DetailAmount) * edgeMask * sealWarp;
                 float warpedSdf = sdf - warp;
 
                 float softness = max(_EdgeSoftness, 1e-4);
                 // Opaque black outside the gooey hole.
                 float fill = smoothstep(-softness, softness, warpedSdf);
 
-                // When fully sealed, force solid cover (no soft hole remnant).
-                if (_HoleRadius <= 0.001)
+                // When fully sealed (or slightly negative), force solid cover.
+                if (_HoleRadius <= 0.02)
                     fill = 1.0;
 
                 float rim = 0.0;
@@ -202,10 +212,6 @@ Shader "UI/GooIrisClose"
 
                 fixed3 rgb = lerp(baseCol.rgb, _RimColor.rgb * IN.color.rgb, rim);
                 float alpha = fill * baseCol.a;
-
-                #ifdef UNITY_UI_CLIP_RECT
-                alpha *= UnityGet2DClipping(IN.worldPosition.xy, _ClipRect);
-                #endif
 
                 #ifdef UNITY_UI_ALPHACLIP
                 clip(alpha - 0.001);

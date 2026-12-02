@@ -953,6 +953,8 @@ GameObject:
   - component: {fileID: 2399475850178820915}
   - component: {fileID: 2303199453191144412}
   - component: {fileID: 4422630816193667073}
+  - component: {fileID: 6812049371856204713}
+  - component: {fileID: 8472910365548123901}
   m_Layer: 0
   m_Name: Car
   m_TagString: Untagged
@@ -970,7 +972,7 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 0.5, y: 0.5, z: 0.5}
+  m_LocalScale: {x: 0.6, y: 0.6, z: 0.6}
   m_ConstrainProportionsScale: 1
   m_Children:
   - {fileID: 3014656809037068237}
@@ -1061,7 +1063,7 @@ BoxCollider:
   m_Enabled: 1
   serializedVersion: 3
   m_Size: {x: 0.82, y: 0.76, z: 1.37}
-  m_Center: {x: -0.03, y: 0.21, z: -0.06}
+  m_Center: {x: -0.06, y: 0.21, z: -0.06}
 --- !u!114 &4026302879999614892
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1077,9 +1079,26 @@ MonoBehaviour:
   maxTotalVelocityMagnitude: 10
   runEndMashIdleTimeout: 15
   boostPadBloomBurst: 1
-  boostPadBloomHold: 0.22
+  boostPadBloomHold: 0.32
   boostPadBloomFadeIn: 0.06
   boostPadBloomFadeOut: 0.4
+  speedLensAtMax: -0.23
+  speedLensRisePerSecond: 0.35
+  speedLensFallPerSecond: 1.15
+  boostLensFlare: -0.63
+  boostLensEaseIn: 0.15
+  boostLensEaseOut: 0.5
+  debugSpeed01: 0
+  debugBoost01: 0
+  debugLensToVolume: 0
+  showLensDebugOverlay: 1
+  fuelFocusSoftCrash: 1
+  softCrashDestroyVfx: {fileID: 6654140371040763768, guid: d58264c85b000204aa6c68caa8f2afa6, type: 3}
+  softCrashSpeedKeepAtLightHit: 0.45
+  softCrashSpeedKeepAtHeavyHit: 0.08
+  softCrashAccelRampSeconds: 0.55
+  fallingTreePushSpeed: 14.5
+  fallingTreeSoftCrashRampSeconds: 1.25
 --- !u!54 &3673658427361466669
 Rigidbody:
   m_ObjectHideFlags: 0
@@ -1141,24 +1160,19 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   wheels:
   - point: {fileID: 1111734393870110449}
-    lastPos: {x: 0, y: 0, z: 0}
-    hasLast: 0
   - point: {fileID: 1821817758597143541}
-    lastPos: {x: 0, y: 0, z: 0}
-    hasLast: 0
   - point: {fileID: 9169940093698534252}
-    lastPos: {x: 0, y: 0, z: 0}
-    hasLast: 0
   - point: {fileID: 6634055323736555214}
-    lastPos: {x: 0, y: 0, z: 0}
-    hasLast: 0
   skidSegmentPrefab: {fileID: 6738998608309548542, guid: 04abdbfc2bf07c44cbf8d86c8563ccc7, type: 3}
   roadLayer:
     serializedVersion: 2
     m_Bits: 16384
   rayLength: 2
   minSegmentDistance: 0.48
+  markWidth: 0.09
   skidLifetime: 5
+  surfaceOffset: 0.02
+  breakDistance: 12
 --- !u!114 &1950784220199123928
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1266,13 +1280,13 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   autoFindVolume: 1
   volume: {fileID: 0}
-  lensIntensity: -0.0075
+  lensIntensity: -0.4
   lensScale: 0.907
   lensCenterX: 0
   lensCenterY: 0
   bloomIntensity: 2.08
   chromaticIntensity: 1
-  wobbleCenter: 1
+  wobbleCenter: 0
   wobbleAmplitude: 0.197
   wobbleFrequency: 5.4
   fadeIn: 0.08
@@ -1326,7 +1340,9 @@ MonoBehaviour:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  voidNearPostExposure: -5
   resetOnDisable: 1
+  debugVolumeLensIntensity: 0
 --- !u!114 &3332605381436512579
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1344,12 +1360,12 @@ MonoBehaviour:
   secondarySource: {fileID: 0}
   idleClip: {fileID: 8300000, guid: 2b0f0c1075d150947a4d73047aa8ce96, type: 3}
   driveClip: {fileID: 8300000, guid: 6cdec8850c7ea9242abc536c697deca4, type: 3}
-  idleVolume: 0.118
-  driveVolume: 0.247
+  idleVolume: 0.062
+  driveVolume: 0.115
   driveMinPitch: 0.8
   driveMaxPitch: 1.8
   idlePitch: 1
-  speedForMaxPitch: 7.29
+  speedForMaxPitch: 20
   pitchCurve:
     serializedVersion: 2
     m_Curve:
@@ -1374,6 +1390,7 @@ MonoBehaviour:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  boostedMaxPitchMultiplier: 1.15
   crossfadeTime: 0.81
   blendCurve:
     serializedVersion: 2
@@ -1415,8 +1432,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   testAlwaysAccelerate: 0
-  baseAcceleration: 5.5
-  baseMaxSpeed: 15
+  baseAcceleration: 7.5
+  baseMaxSpeed: 18
   baseBrakingForce: 5
   baseDrag: 1
   coastLowDecelPerSecond: 1.88
@@ -1450,14 +1467,14 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f3b650392f965134c887430e8a592a46, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  turnSpeed: 54
+  turnSpeed: 60
   minSpeedToSteer: 0.15
   allowSteerWhenTryingToMove: 1
-  lowSpeedSteerMultiplier: 1.5
+  lowSpeedSteerMultiplier: 1.1
   highSpeedSteerMultiplier: 1
-  speedForSteerCurve: 4.1
-  steeringInputSmooth: 8.4
-  steeringReturnSmooth: 3.8
+  speedForSteerCurve: 9.44
+  steeringInputSmooth: 13
+  steeringReturnSmooth: 7
   useAutoAlignToVelocity: 0
   autoAlignStrength: 3
   enableIceSteerRamp: 1
@@ -1509,6 +1526,11 @@ MonoBehaviour:
   landingSlipCarryFraction: 0
   landingSlipMaxAlignDegrees: 13.6
   landingSlipLateralKeep: 0.65
+  enableLandingStickFlatten: 1
+  landingStickSeconds: 0.1
+  preLandAlignDistance: 4.5
+  preLandAlignSpeed: 9
+  flattenInsteadOfCrashUpDotMin: 0.25
   enableBadLandingCrash: 1
   badLandingMinAirborneSeconds: 0.2
   badLandingUpAlignDotMin: 0.332
@@ -1534,13 +1556,13 @@ MonoBehaviour:
   requireDriftUnlock: 1
   driftKey: 304
   driftMinSpeed: 7
-  maxDriftSteerMultiplier: 1.9
+  maxDriftSteerMultiplier: 4
   driftSteeringInputBuildupMultiplier: 0.42
-  driftBuildRate: 0.37
-  driftReleaseRate: 3.17
-  driftSideForce: 0.47
+  driftBuildRate: 0.3
+  driftReleaseRate: 2.6
+  driftSideForce: 0.7
   driftSideForceWhileAccelerating: 0.4
-  driftSideForceThrottleBlendRate: 3
+  driftSideForceThrottleBlendRate: 1.8
   driftSpeedDecayPerSecond: 0.06
   driftHeldSpeedDecayPerSecond: 0
   driftForwardAccelMultiplier: 0
@@ -1548,8 +1570,8 @@ MonoBehaviour:
   lockToDriftPeakSpeed: 1
   driftAccelMultiplier: 0.65
   driftAccelSpeedCapMultiplier: 1
-  driftBrakeDecelMultiplier: 0.7
-  driftBrakeDecayPerSecond: 0
+  driftBrakeDecelMultiplier: 1.36
+  driftBrakeDecayPerSecond: 0.43
   requireDirectionalInputForDriftCharge: 0
   driftNeutralDrainRate: 2.55
   driftNeutralFullResetDelay: 3.65
@@ -1561,6 +1583,7 @@ MonoBehaviour:
   steerFlipRebuildDelay: 0.1
   allowDriftGlideWithoutSteer: 1
   driftGlideDecayPerSecond: 0.09
+  driftCoastFacingAlignPerSecond: 0.7
   driftLandingFeelBlendSeconds: 0.5
   closeCallBoostBaseDuration: 0.9
   closeCallBoostForce: 9
@@ -1577,8 +1600,8 @@ MonoBehaviour:
   closeCallMinSpeed: 2
   closeCallCooldown: 1.42
   closeCallRootCooldown: 4.39
-  iceFrictionTransitionSpeed: 1.9
-  iceHandlingTransitionSpeed: 2.9
+  iceFrictionTransitionSpeed: 1.3
+  iceHandlingTransitionSpeed: 1.36
   iceHandlingExitSpeed: 1.15
   iceLateralSlideForce: 0.1
   iceVelocityAlignmentStrength: 0.02
@@ -1629,9 +1652,9 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   maxFuel: 100
-  fuelUsePerSecondAtFullThrottle: 6
-  fuelUsePerSecondBraking: 6
-  idleFuelUsePerSecond: 2
+  fuelUsePerSecondAtFullThrottle: 9
+  fuelUsePerSecondBraking: 9
+  idleFuelUsePerSecond: 4
   idleSpeedThreshold: 0.5
   enableLowHpExtraFuelDrain: 1
   extraFuelDrainPercentAtZeroHp: 100
@@ -1689,11 +1712,11 @@ MonoBehaviour:
   groundLayers:
     serializedVersion: 2
     m_Bits: 90113
-  samplesX: 6
-  samplesZ: 6
+  samplesX: 4
+  samplesZ: 4
   raycastHeightOffset: 0.4
   raycastExtraDistance: 0
-  debugSurfaceRays: 1
+  debugSurfaceRays: 0
   surfaceSampleExtent: 0.6
   useTippedOverWorldDownSampler: 1
   tippedOverSurfaceUpDotThreshold: 0.55
@@ -1733,8 +1756,8 @@ MonoBehaviour:
   airAlignSpeed: 6
   groundNormalCastRadius: 0.35
   groundNormalCheckDistance: 1.23
-  landingPredictDistance: 2.75
-  landingAlignStartDistance: 1.97
+  landingPredictDistance: 4.5
+  landingAlignStartDistance: 3.25
   steepAlignSpeedMultiplier: 2.1
   steepAlignMinAngle: 12
   rampVelocityRemapStrength: 0.72
@@ -1776,12 +1799,12 @@ MonoBehaviour:
   crashLayers:
     serializedVersion: 2
     m_Bits: 10225664
-  minImpactSpeed: 2.3
+  minImpactSpeed: 4
   maxImpactSpeed: 14
   minCrashDuration: 0.1
   maxCrashDuration: 0.6
-  impulsePerUnitSpeed: 1.12
-  torquePerUnitSpeed: 18.8
+  impulsePerUnitSpeed: 0.72
+  torquePerUnitSpeed: 8.4
   maxCrashFlingSpeed: 12
   crashDragMultiplier: 1
   crashAngularDrag: 1
@@ -1806,11 +1829,11 @@ MonoBehaviour:
   mashShakeStrength: 0.15
   mashShakeVibrato: 10
   mashShakeRandomness: 0.5
-  crashYawTorqueMultiplier: 10.58
-  crashRollTorqueMultiplier: 7.47
-  crashPitchTorqueMultiplier: 9.17
-  reorientDuration: 0.2
-  groundedDurationRequired: 0.5
+  crashYawTorqueMultiplier: 6.36
+  crashRollTorqueMultiplier: 3.42
+  crashPitchTorqueMultiplier: 9.08
+  reorientDuration: 0.4
+  groundedDurationRequired: 0.4
   groundCheckDistance: 0.3
   groundCheckLayers:
     serializedVersion: 2
@@ -1927,7 +1950,7 @@ MonoBehaviour:
   grassFraction: 0
   crashClipDefault: {fileID: 8300000, guid: aaede3ddebda1c04f86f7a075ecad0b7, type: 3}
   crashClipHonk: {fileID: 8300000, guid: f872c86f5efa11742ad39e82fc14cb6f, type: 3}
-  crashSfxVolume: 1
+  crashSfxVolume: 0.727
   crashUseSpatial: 1
   crashSpatialBlend: 0.38
   crashRolloff: 0
@@ -2007,6 +2030,88 @@ MonoBehaviour:
   airUprightNearGroundBoost: 2.2
   airUprightMinAlignDot: 0.992
   airGravityMultiplier: 1.17
+--- !u!114 &6812049371856204713
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5657100606639614825}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e7b3c91a4d2f48c0a6e15f8b9c0d4a21, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  wheels:
+  - point: {fileID: 1821817758597143541}
+    rear: 1
+    lastContact: {x: 0, y: 0, z: 0}
+    hasLast: 0
+  - point: {fileID: 6634055323736555214}
+    rear: 1
+    lastContact: {x: 0, y: 0, z: 0}
+    hasLast: 0
+  - point: {fileID: 1111734393870110449}
+    rear: 0
+    lastContact: {x: 0, y: 0, z: 0}
+    hasLast: 0
+  - point: {fileID: 9169940093698534252}
+    rear: 0
+    lastContact: {x: 0, y: 0, z: 0}
+    hasLast: 0
+  groundLayer:
+    serializedVersion: 2
+    m_Bits: 90112
+  rayLength: 2.2
+  contactOffset: 0.04
+  minEmitIntensity: 0.05
+  intensityRiseRate: 3.93
+  intensityFallRate: 1.94
+  minPuffDistance: 0.77
+  rearParticlesPerSecond: 28
+  frontParticlesPerSecond: 3
+  maxLiveParticles: 200
+  minLifetime: 0.6
+  maxLifetime: 0.81
+  minSize: 0.8
+  maxSize: 2.2
+  minAlpha: 0.225
+  maxAlpha: 0.439
+  minRiseSpeed: 0.22
+  maxRiseSpeed: 2.71
+  minSpreadSpeed: 0.12
+  maxSpreadSpeed: 1.44
+  throwSpeed: 5.83
+  velocityInherit: 0.262
+  smokeSprite: {fileID: 0}
+  smokeTexture: {fileID: 0}
+  smokeMaterial: {fileID: 2100000, guid: b2d3f9a15c8e4d0f9a4b7c2e6d1f8b53, type: 2}
+  roadSmokeColor: {r: 0.5377358, g: 0.5377358, b: 0.5377358, a: 1}
+  dirtSmokeColor: {r: 0.62, g: 0.54, b: 0.4, a: 1}
+--- !u!114 &8472910365548123901
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5657100606639614825}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c4e8a1b67d3f4e2a9b0c5d6e7f8091a2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  visualRoot: {fileID: 3014656809037068237}
+  hopHeight: 0.42
+  hopDuration: 0.4
+  landSquash: 0.22
+  noseUpDegrees: 3
+  bankDegrees: 5
+  extraYawDegrees: 24
+  extraLeanDegrees: 5
+  extraNoseDownDegrees: 5
+  tailKickMeters: 0.09
+  poseInSeconds: 0.45
+  poseOutSeconds: 0.4
 --- !u!1 &6041800278618126018
 GameObject:
   m_ObjectHideFlags: 0

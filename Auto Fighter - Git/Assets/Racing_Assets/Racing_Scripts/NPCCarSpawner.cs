@@ -215,6 +215,19 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
     private readonly TrackSpawnQueuePendingState _queueState = new();
     private readonly TrackSpawnQueueLastSpawn _queueLastSpawn = new();
 
+    /// <summary>
+    /// NPCTrafficCar lives on the driving body, which is often a child of an empty spawn wrapper.
+    /// Always read/cull that body — the wrapper stays at spawn and would look "behind the wall".
+    /// </summary>
+    private static NPCTrafficCar FindNpcCar(GameObject spawned)
+    {
+        if (spawned == null)
+            return null;
+        if (spawned.TryGetComponent(out NPCTrafficCar npc))
+            return npc;
+        return spawned.GetComponentInChildren<NPCTrafficCar>(true);
+    }
+
     private void Update()
     {
         // P key: always allow test spawn (bypasses streamSpawnDuringRun and all other restrictions)
@@ -227,9 +240,11 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
         if (_path.Count < 2 || playerTransform == null || !HasAnyValidCarType())
             return;
 
+        float playerDist = GetPlayerDistance();
+        DespawnBehind(playerDist);
+
         if (_queueState.IsControlled)
         {
-            DespawnBehind(GetPlayerDistance());
             _updateTimer += Time.deltaTime;
             if (_updateTimer >= updateInterval)
             {
@@ -251,6 +266,9 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
 
@@ -342,7 +360,7 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
         GameObject car = Instantiate(prefab, spawnPos, rot, parent);
 
-        var npc = car.GetComponent<NPCTrafficCar>();
+        var npc = FindNpcCar(car);
         if (npc != null)
             npc.SetGenerator(trackGenerator);
 
@@ -385,6 +403,8 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
         if (allowSpawnBehind)
         {
             float behindStartDist = Mathf.Clamp(playerDist - maxSpawnDistanceBehind, 0f, _totalLength);
+            if (VoidWallWorldCull.TryGetDeathAlong(out float deathAlong))
+                behindStartDist = Mathf.Max(behindStartDist, deathAlong);
             float behindEndDist = Mathf.Clamp(playerDist - minSpawnDistanceBehind, 0f, _totalLength);
 
             int behindStartSlot = Mathf.Clamp(Mathf.FloorToInt(behindStartDist / carSpacing), 0, _maxSlotIndex);
@@ -414,6 +434,8 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
         if (allowSpawnBehind)
         {
             float behindStartDist = Mathf.Clamp(playerDist - maxSpawnDistanceBehind, 0f, _totalLength);
+            if (VoidWallWorldCull.TryGetDeathAlong(out float deathAlong))
+                behindStartDist = Mathf.Max(behindStartDist, deathAlong);
             float behindEndDist = Mathf.Clamp(playerDist - minSpawnDistanceBehind, 0f, _totalLength);
 
             int behindStartSlot = Mathf.Clamp(Mathf.FloorToInt(behindStartDist / carSpacing), 0, _maxSlotIndex);
@@ -510,14 +532,34 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
                 continue;
             }
 
-            // Driving cars must never be culled — only crashed wrecks (or already-destroyed nulls).
-            var npc = kvp.Value.GetComponent<NPCTrafficCar>();
+            var npc = FindNpcCar(kvp.Value);
+            Transform body = npc != null ? npc.transform : kvp.Value.transform;
+
+            if (npc != null)
+            {
+                bool voidCull = npc.TryGetDistanceAlongTrack(out float along)
+                    ? VoidWallWorldCull.ShouldCull(along, body.position)
+                    : VoidWallWorldCull.HasWorldPassedDeathPoint(body.position);
+                if (voidCull)
+                {
+                    _toRemove.Add(kvp.Key);
+                    continue;
+                }
+            }
+            else if (VoidWallWorldCull.HasWorldPassedDeathPoint(body.position))
+            {
+                _toRemove.Add(kvp.Key);
+                continue;
+            }
+
+            // Driving cars must never be culled by the player-distance rule — only crashed wrecks
+            // (void-wall death plane above still removes anything the player can no longer reach).
             if (npc == null || !npc.HasCrashed)
                 continue;
 
             // Crashed wrecks: cull when behind the player and far enough.
             // (NPCTrafficCar also self-destroys after destroyDelay; this frees slots sooner.)
-            Vector3 toCar = kvp.Value.transform.position - playerPos;
+            Vector3 toCar = body.position - playerPos;
             toCar.y = 0f;
 
             bool behind = Vector3.Dot(toCar, playerForward) < 0f;
@@ -676,7 +718,7 @@ public class NPCTrafficCarSpawner : MonoBehaviour, ITrackSpawnQueueSource
         _queueLastSpawn.Record(car.transform.position, chosenPrefab.name);
 
         // Inject track generator reference
-        var npcScript = car.GetComponent<NPCTrafficCar>();
+        var npcScript = FindNpcCar(car);
         if (npcScript != null)
         {
             npcScript.SetGenerator(trackGenerator);

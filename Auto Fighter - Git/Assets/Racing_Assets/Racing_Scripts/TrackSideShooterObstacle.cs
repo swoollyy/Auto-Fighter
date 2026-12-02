@@ -293,8 +293,9 @@ public class TrackSideShooterObstacle : MonoBehaviour
         if (extraOffRoadPadding > 0.001f)
             rootFlat += lateral * (_sideSign * extraOffRoadPadding);
 
-        // Ground the BODY off-track (any surface — not RoadSurface-only, or it misses and sinks).
-        Vector3 grounded = SpawnUtils.ProjectOntoSurface(rootFlat, out Vector3 groundNormal, 8f, 50f, null);
+        // Keep the turret at road height. Projecting the off-road body hits the terrain shoulder
+        // and drops the shooter into the ditch beside the mesh, where the run never sees it.
+        Vector3 grounded = SampleRoadHeight(muzzleTargetFlat, out Vector3 groundNormal);
         if (groundNormal.sqrMagnitude < 1e-6f) groundNormal = Vector3.up;
 
         // Re-orient to ground normal while keeping facing.
@@ -308,7 +309,9 @@ public class TrackSideShooterObstacle : MonoBehaviour
         rootFlat = muzzleTargetFlat - new Vector3(rotatedMuzzle.x, 0f, rotatedMuzzle.z);
         if (extraOffRoadPadding > 0.001f)
             rootFlat += lateral * (_sideSign * extraOffRoadPadding);
-        grounded = SpawnUtils.ProjectOntoSurface(rootFlat, out groundNormal, 8f, 50f, null);
+        grounded = SampleRoadHeight(muzzleTargetFlat, out groundNormal);
+        grounded.x = rootFlat.x;
+        grounded.z = rootFlat.z;
         if (groundNormal.sqrMagnitude < 1e-6f) groundNormal = Vector3.up;
 
         transform.SetPositionAndRotation(grounded, rot);
@@ -370,6 +373,23 @@ public class TrackSideShooterObstacle : MonoBehaviour
                 found = true;
             }
         }
+    }
+
+    /// <summary>
+    /// Height and normal of the driving surface. The body can hang off the mesh; its Y stays with the road.
+    /// </summary>
+    private static Vector3 SampleRoadHeight(Vector3 roadPoint, out Vector3 normal)
+    {
+        normal = Vector3.up;
+        int mask = LayerMask.GetMask("Road", "RoadSurface");
+        if (SpawnUtils.TryRaycastDownFromHigh(roadPoint, mask, 8f, 50f, out RaycastHit hit))
+        {
+            if (hit.normal.sqrMagnitude > 1e-6f)
+                normal = hit.normal;
+            return hit.point;
+        }
+
+        return SpawnUtils.ProjectOntoSurface(roadPoint, out normal, 8f, 50f, null);
     }
 
     private int ResolveSideSign(Vector3 origin, Vector3 centerOnPath, Vector3 lateral)

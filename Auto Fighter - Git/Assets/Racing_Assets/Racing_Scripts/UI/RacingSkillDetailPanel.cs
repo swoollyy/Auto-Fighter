@@ -91,16 +91,8 @@ public class RacingSkillDetailPanel : MonoBehaviour
         if (root && !root.activeSelf) root.SetActive(true);
         if (infoContainer && infoContainer.activeSelf) { /* ok */ }
 
-        // Ensure a RacingUISoundManager exists on the UI root (auto-create if missing)
-        var sfxMgr = FindObjectOfType<RacingUISoundManager>();
-        if (sfxMgr == null && root != null)
-        {
-            // Add manager to root so inspector-exposed clips can be assigned by designer
-            sfxMgr = root.AddComponent<RacingUISoundManager>();
-        }
-
         EnsureDetailTextsNonBlocking();
-        ApplyBuyButtonIdleState();
+        HidePurchaseButton();
     }
 
     /// <summary>
@@ -125,9 +117,8 @@ public class RacingSkillDetailPanel : MonoBehaviour
                 StripTmp(extraDetailUiRoots[i]);
         }
 
-        // After stripping TMP raycasts, Buy may have no blocking Graphic (common if targetGraphic was text).
-        // Also keep a full-rect raycast target under labels so hits never fall through to toolbar behind the card.
-        EnsureBuyButtonAlwaysRaycasts();
+        if (buyButton != null && buyButton.gameObject.activeSelf)
+            EnsureBuyButtonAlwaysRaycasts();
     }
 
     /// <summary>
@@ -267,7 +258,7 @@ public class RacingSkillDetailPanel : MonoBehaviour
 
         if (root && !root.activeSelf) root.SetActive(true);
         if (infoContainer && !infoContainer.activeSelf) infoContainer.SetActive(true);
-        if (buyButton) buyButton.gameObject.SetActive(true);
+        HidePurchaseButton();
 
         if (!wired) WireLiveEvents();
         EnsureDetailTextsNonBlocking();
@@ -280,8 +271,7 @@ public class RacingSkillDetailPanel : MonoBehaviour
     public void HideInfo()
     {
         if (infoContainer) infoContainer.SetActive(false);
-        if (buyButton) buyButton.gameObject.SetActive(true);
-        ApplyBuyButtonIdleState();
+        HidePurchaseButton();
         UnwireLiveEvents();
         def = null;
         OnHidden?.Invoke();
@@ -303,11 +293,6 @@ public class RacingSkillDetailPanel : MonoBehaviour
         if (wired || mgr == null) return;
         mgr.OnCurrencyChanged += HandleCurrencyChanged;
         mgr.OnLevelChanged += HandleLevelChanged;
-        if (buyButton)
-        {
-            buyButton.onClick.RemoveAllListeners();
-            buyButton.onClick.AddListener(OnBuyClicked);
-        }
         wired = true;
     }
 
@@ -316,46 +301,47 @@ public class RacingSkillDetailPanel : MonoBehaviour
         if (!wired || mgr == null) return;
         mgr.OnCurrencyChanged -= HandleCurrencyChanged;
         mgr.OnLevelChanged -= HandleLevelChanged;
-        if (buyButton) buyButton.onClick.RemoveAllListeners();
         wired = false;
     }
 
     private void HandleCurrencyChanged(int _) => Refresh();
     private void HandleLevelChanged(SkillType _, int __) => Refresh();
 
-    private void OnBuyClicked()
+    /// <summary>Purchase the skill currently shown on the detail card (click-on-node buy).</summary>
+    public bool TryPurchaseShownSkill()
     {
-        if (mgr == null || def == null) return;
+        return TryPurchase(def);
+    }
+
+    /// <summary>Purchase a specific skill and refresh the card if it is the one being shown.</summary>
+    public bool TryPurchase(SkillDefinition definition)
+    {
+        if (mgr == null || definition == null) return false;
 
         EventSystem.current?.SetSelectedGameObject(null);
+
+        SkillDefinition previous = def;
+        def = definition;
         if (!IsPurchasePossibleNow())
-            return;
+        {
+            def = previous;
+            RacingUISoundManager.Instance?.PlayUnableToPurchase();
+            return false;
+        }
 
-        // Use smart purchase that checks usesSprockets flag
         bool purchased = mgr.TryPurchaseSmart(def.type);
-
         if (purchased)
         {
-            // Play UI purchase SFXs if available
-            var sfx = FindObjectOfType<RacingUISoundManager>();
-            if (sfx != null)
-            {
-                sfx.PlayPurchaseSkill();
-                sfx.PlayPurchaseCurrency();
-            }
+            RacingUISoundManager.Instance?.PlayPurchaseSkill();
             Refresh();
             EnsureDetailTextsNonBlocking();
-
-            // Clear selection if it was the Buy button (or its child) so the next click isn't confused.
-            var es = EventSystem.current;
-            if (es != null && buyButton != null && es.currentSelectedGameObject != null)
-            {
-                Transform sel = es.currentSelectedGameObject.transform;
-                Transform bt = buyButton.transform;
-                if (sel == bt || sel.IsChildOf(bt))
-                    es.SetSelectedGameObject(null);
-            }
         }
+        else
+        {
+            RacingUISoundManager.Instance?.PlayUnableToPurchase();
+        }
+
+        return purchased;
     }
 
     /// <summary>True when a skill is shown and the player can buy the next level right now.</summary>
@@ -398,41 +384,16 @@ public class RacingSkillDetailPanel : MonoBehaviour
             }
         }
 
-        // Buy only when a real purchase is possible; keep CanvasGroup so disabled state still blocks raycasts
-        // (interactable=false alone can let clicks fall through to the toolbar).
-        if (buyButton)
-        {
-            bool canBuy = IsPurchasePossibleNow();
-            buyButton.navigation = new Navigation { mode = Navigation.Mode.None };
-            buyButton.interactable = canBuy;
-
-            var cg = buyButton.GetComponent<CanvasGroup>();
-            if (cg == null) cg = buyButton.gameObject.AddComponent<CanvasGroup>();
-            cg.interactable = canBuy;
-            cg.blocksRaycasts = true;
-            cg.alpha = canBuy ? 1f : 0.42f;
-
-            if (buyButton.targetGraphic != null)
-                buyButton.targetGraphic.raycastTarget = true;
-        }
-
+        HidePurchaseButton();
         EnsureDetailTextsNonBlocking();
     }
 
-    private void ApplyBuyButtonIdleState()
+    private void HidePurchaseButton()
     {
         if (buyButton == null) return;
+        buyButton.onClick.RemoveAllListeners();
         buyButton.interactable = false;
-        buyButton.navigation = new Navigation { mode = Navigation.Mode.None };
-
-        var cg = buyButton.GetComponent<CanvasGroup>();
-        if (cg == null) cg = buyButton.gameObject.AddComponent<CanvasGroup>();
-        cg.interactable = false;
-        cg.blocksRaycasts = true;
-        cg.alpha = 0.42f;
-
-        if (buyButton.targetGraphic != null)
-            buyButton.targetGraphic.raycastTarget = true;
+        buyButton.gameObject.SetActive(false);
     }
 
     /// <summary>
@@ -644,6 +605,7 @@ public class RacingSkillDetailPanel : MonoBehaviour
             case SkillType.DriftUnlock:
             case SkillType.TurretUnlock:
             case SkillType.ForcefieldUnlock:
+            case SkillType.GrappleHookUnlock:
             case SkillType.FuelPickupUnlock:
             case SkillType.HPPickupUnlock:
                 return mgr.GetLevel(type);

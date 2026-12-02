@@ -16,18 +16,19 @@ MonoBehaviour:
   displayName: Coin Compadre Unlock
   description: Unlocks a little coin compadre that helps you collect coins!
   maxLevel: 1
-  baseCost: 0
+  baseCost: 5
   costPerLevel: 0
   mode: 0
   baseValue: 0
   perLevelAdd: 0
-  uiPosition: {x: -300, y: 150}
+  uiPosition: {x: 0, y: 75}
   revealedAtStart: 0
   revealOnFirstSprocket: 0
-  usesSprockets: 1
+  usesSprockets: 0
   baseSprocketCost: 0
   sprocketCostPerLevel: 0
   progressiveUnlocks:
   - requiredLevel: 1
     unlocks:
     - {fileID: 11400000, guid: 992e988468f4cb7468831afb078cc364, type: 2}
+    - {fileID: 11400000, guid: ccb6450a343b3c64e884ac21a53342d3, type: 2}

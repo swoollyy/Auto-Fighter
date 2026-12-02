@@ -4,7 +4,7 @@ using UnityEngine.UI;
 
 /// <summary>
 /// Runs <see cref="TutorialUIHighlightStepSO"/> beats: dim UI with a hole over a target,
-/// yellow bobbing outline. Skill-node steps force a click; view-only steps (e.g. cost)
+/// yellow bobbing outline. Skill-node steps force a hover; view-only steps (e.g. cost)
 /// persist until their bound dialogue ends.
 /// Add more steps in the Inspector — no new code needed for additional skill-node spotlights.
 /// </summary>
@@ -15,7 +15,7 @@ public class TutorialUIHighlightCoach : MonoBehaviour
     [SerializeField] private TutorialUIHighlightStepSO[] steps = new TutorialUIHighlightStepSO[0];
     [SerializeField] private RacingSkillUI skillUI;
     [SerializeField] private GameObject gameCanvasRoot;
-    [SerializeField] private bool verboseDebug = true;
+    [SerializeField] private bool verboseDebug = false;
 
     [Header("Overlay sort")]
     [Tooltip("Sibling index under game canvas — high so it sits above skill tree chrome.")]
@@ -51,6 +51,8 @@ public class TutorialUIHighlightCoach : MonoBehaviour
     private float _outlineThicknessScaled = 6f;
     private float _outlineBobAmplitudeScaled = 8f;
     private bool _cutoutReady;
+    /// <summary>Pointer was already on the skill when the spotlight appeared. Complete next LateUpdate so EndSequence cannot hide the follow-up line.</summary>
+    private bool _pendingHoverComplete;
     private Transform _overlayDefaultParent;
     private bool _mountedOnDialogueCanvas;
     private Canvas _boostedDialogueCanvas;
@@ -66,6 +68,12 @@ public class TutorialUIHighlightCoach : MonoBehaviour
 
     public static bool IsHighlightActive =>
         Instance != null && Instance._activeStep != null;
+
+    /// <summary>True while a hover-inspect spotlight is up — click must not buy the skill yet.</summary>
+    public static bool BlocksSkillPurchase =>
+        Instance != null
+        && Instance._activeStep != null
+        && Instance._activeStep.BlocksSkillPurchase;
 
     /// <summary>View-only dialogue callouts own the screen dim — DialogueUI must not force it back on.</summary>
     public static bool ShouldSuppressDialogueScreenDim =>
@@ -120,6 +128,13 @@ public class TutorialUIHighlightCoach : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (_pendingHoverComplete)
+        {
+            _pendingHoverComplete = false;
+            if (_activeStep != null && !_activeStep.IsViewOnly && _activeEntry != null)
+                OnHighlightedEntryHovered(_activeEntry.GetDefinition());
+        }
+
         if (_activeStep == null || _overlayRoot == null)
             return;
         if (!_overlayRoot.gameObject.activeSelf)
@@ -351,14 +366,14 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         if (_overlayRoot == null || targetRt == null) return;
 
         if (_activeEntry != null)
-            _activeEntry.Selected -= OnHighlightedEntrySelected;
+            _activeEntry.Hovered -= OnHighlightedEntryHovered;
 
         _activeStep = step;
         _activeEntry = entry;
         _activeTargetRt = targetRt;
 
         if (!step.IsViewOnly && entry != null)
-            entry.Selected += OnHighlightedEntrySelected;
+            entry.Hovered += OnHighlightedEntryHovered;
 
         ApplyStepVisuals(step);
         ApplyDimRaycasts(!step.IsViewOnly);
@@ -384,15 +399,24 @@ public class TutorialUIHighlightCoach : MonoBehaviour
             string targetName = targetRt != null ? targetRt.name : "?";
             Debug.Log($"[TutorialUIHighlightCoach] Highlight active: '{step.name}' → {step.targetKind} ({targetName})");
         }
+
+        // Same frame the previous line closes, the pointer may already be on Max Fuel.
+        // Completing here would PlaySequence inside EndSequence, which then hides that line
+        // and leaves Play blocked. Wait until LateUpdate, after teardown.
+        if (!step.IsViewOnly && entry != null && skillUI != null && skillUI.IsHovering(entry))
+            _pendingHoverComplete = true;
     }
 
-    private void OnHighlightedEntrySelected(SkillDefinition def)
+    private void OnHighlightedEntryHovered(SkillDefinition def)
     {
         if (_activeStep == null || def == null) return;
         if (_activeStep.IsViewOnly) return;
         if (_activeStep.targetKind == TutorialUIHighlightStepSO.TargetKind.SkillNode &&
             def.type != _activeStep.skillTarget)
             return;
+
+        if (_activeEntry != null)
+            skillUI?.ShowEntryForTutorial(_activeEntry);
 
         CompleteActiveStep();
     }
@@ -403,6 +427,9 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         ClearActiveHighlight();
 
         if (step == null) return;
+
+        if (step.playOnClick != null)
+            skillUI?.SetTutorialDetailPinned(true);
 
         if (!string.IsNullOrEmpty(step.setFlagOnComplete))
             NarrativeDirector.SetStoryFlag(step.setFlagOnComplete);
@@ -444,13 +471,14 @@ public class TutorialUIHighlightCoach : MonoBehaviour
 
         if (_activeEntry != null)
         {
-            _activeEntry.Selected -= OnHighlightedEntrySelected;
+            _activeEntry.Hovered -= OnHighlightedEntryHovered;
             _activeEntry = null;
         }
 
         _activeTargetRt = null;
         _activeStep = null;
         _cutoutReady = false;
+        _pendingHoverComplete = false;
 
         RestoreLiftedTarget();
         RestoreOverlayAfterDialogueMount(restoreDialogueDim);
@@ -655,7 +683,7 @@ public class TutorialUIHighlightCoach : MonoBehaviour
     }
 
     /// <summary>
-    /// Click-forced steps block input outside the hole. View-only (during dialogue) must not
+    /// Hover-forced steps block input outside the hole. View-only (during dialogue) must not
     /// steal clicks from the dialogue panel when both share / overlap the game canvas.
     /// </summary>
     private void ApplyDimRaycasts(bool blockRaycasts)

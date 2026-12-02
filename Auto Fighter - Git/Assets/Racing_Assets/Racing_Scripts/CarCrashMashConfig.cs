@@ -92,7 +92,9 @@ public class CarCrashMashConfig : MonoBehaviour
     [SerializeField] private float crashPitchTorqueMultiplier = 9.17f;
 
     [Header("Crash Recovery")]
-    [SerializeField] private float reorientDuration = 0.25f;
+    [Tooltip("How long the car takes to stand back up once the crash fling has settled. Side/roof poses use this time as-is.")]
+    [SerializeField] private float reorientDuration = 0.8f;
+    [Tooltip("Must be grounded this long (and nearly stopped) before recovery starts. Separate from Reorient Duration.")]
     [SerializeField] private float groundedDurationRequired = 0.5f;
     [SerializeField] private float groundCheckDistance = 0.3f;
     [SerializeField] private LayerMask groundCheckLayers = (LayerMask)24576;

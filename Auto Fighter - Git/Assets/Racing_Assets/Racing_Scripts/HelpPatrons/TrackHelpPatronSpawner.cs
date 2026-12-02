@@ -31,6 +31,7 @@ public class TrackHelpPatronSpawner : MonoBehaviour
 
     private readonly List<Vector3> _path = new();
     private readonly List<GameObject> _spawned = new();
+    private readonly List<float> _spawnedAlong = new();
     private float[] _cumLengths;
     private float _totalLength;
 
@@ -53,9 +54,12 @@ public class TrackHelpPatronSpawner : MonoBehaviour
         if (s.fallbackPrefab != null)
             fallbackPrefab = s.fallbackPrefab;
     }
-
+             
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
         ClearSpawned();
@@ -80,6 +84,25 @@ public class TrackHelpPatronSpawner : MonoBehaviour
                 Destroy(_spawned[i]);
         }
         _spawned.Clear();
+        _spawnedAlong.Clear();
+    }
+
+    private void Update()
+    {
+        if (_spawned.Count == 0 || !VoidWallWorldCull.TryGetDeathAlong(out float deathAlong))
+            return;
+
+        for (int i = _spawned.Count - 1; i >= 0; i--)
+        {
+            bool alive = _spawned[i] != null;
+            if (alive && _spawnedAlong[i] >= deathAlong &&
+                !VoidWallWorldCull.HasWorldPassedDeathPoint(_spawned[i].transform.position))
+                continue;
+            if (alive)
+                Destroy(_spawned[i]);
+            _spawned.RemoveAt(i);
+            _spawnedAlong.RemoveAt(i);
+        }
     }
 
     private void RebuildPath()
@@ -155,5 +178,6 @@ public class TrackHelpPatronSpawner : MonoBehaviour
             pickup = inst.AddComponent<HelpPatronPickup>();
         pickup.Setup(entry.patronId);
         _spawned.Add(inst);
+        _spawnedAlong.Add(dist);
     }
 }

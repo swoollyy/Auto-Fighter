@@ -91,17 +91,18 @@ public class ShuttleTrackObstacle : MonoBehaviour
     [Header("Screen Shake")]
     [SerializeField] private bool enableScreenShake = true;
 
-    [SerializeField] private float moveShakeIntensity = 0.14f;
-    [SerializeField] private float moveShakeFrequency = 20f;
+    [SerializeField] private float moveShakeIntensity = 0.42f;
+    [SerializeField] private float moveShakeFrequency = 18f;
 
-    [SerializeField] private float waitShakeIntensity = 0.10f;
-    [SerializeField] private float waitShakeFrequency = 14f;
+    [SerializeField] private float waitShakeIntensity = 0.24f;
+    [SerializeField] private float waitShakeFrequency = 12f;
 
-    [SerializeField] private float snapShakeIntensity = 0.22f;
-    [SerializeField] private float snapShakeFrequency = 28f;
+    [SerializeField] private float snapShakeIntensity = 0.72f;
+    [SerializeField] private float snapShakeFrequency = 32f;
+    [SerializeField] private float snapShakeHold = 0.22f;
 
-    [SerializeField] private float shakeMaxDistance = 35f;
-    [SerializeField] private float shakeFullIntensityDistance = 6f;
+    [SerializeField] private float shakeMaxDistance = 22f;
+    [SerializeField] private float shakeFullIntensityDistance = 4.5f;
 
     private bool _didSnapShakeThisWait = false;
 
@@ -565,7 +566,7 @@ public class ShuttleTrackObstacle : MonoBehaviour
             if (enableScreenShake)
             {
                 CarController.RequestWorldShake(transform.position, snapShakeIntensity, snapShakeFrequency,
-                    shakeMaxDistance, shakeFullIntensityDistance);
+                    shakeMaxDistance, shakeFullIntensityDistance, snapShakeHold);
             }
 
             _didSnapShakeThisWait = true;
@@ -761,6 +762,28 @@ public class ShuttleTrackObstacle : MonoBehaviour
         _hasImpactDir = true;
 
         ConvertToPhysicsOnHit();
+    }
+
+    /// <summary>
+    /// Tree hit — stop shuttling and take a light knock-away.
+    /// </summary>
+    public void ApplyTreeHit(Vector3 awayFromTree, float relativeSpeed)
+    {
+        if (_convertedToPhysics) return;
+
+        Vector3 d = awayFromTree;
+        d.y = 0f;
+        if (d.sqrMagnitude < 1e-6f)
+            d = _lastVelocity.sqrMagnitude > 1e-4f ? _lastVelocity.normalized : transform.forward;
+        d.Normalize();
+
+        _impactDir = d;
+        _impactSpeed = Mathf.Max(relativeSpeed, 3f);
+        _hasImpactDir = true;
+        ConvertToPhysicsOnHit();
+
+        if (_rb != null && !_rb.isKinematic)
+            _rb.AddForce(d * 3.2f + Vector3.up * 1.6f, ForceMode.VelocityChange);
     }
 
     public void ConvertToPhysicsOnHit()
@@ -998,6 +1021,20 @@ public class ShuttleTrackObstacle : MonoBehaviour
             return;
         }
 
+        if (TreeHitReactions.IsTree(collision.collider))
+        {
+            Collider selfCol = collision.contactCount > 0
+                ? collision.GetContact(0).thisCollider
+                : GetComponent<Collider>();
+            TreeHitReactions.TryBeginTreeFallFromHit(
+                collision.collider,
+                selfCol,
+                transform.position,
+                _lastVelocity,
+                Mathf.Max(collision.relativeVelocity.magnitude, _lastVelocity.magnitude, 4f));
+            return;
+        }
+
         var cross = collision.collider.GetComponentInParent<CrossTrackObstacle>();
         if (cross != null && cross.IsOnScriptedPath)
         {
@@ -1091,6 +1128,17 @@ public class ShuttleTrackObstacle : MonoBehaviour
         {
             _pendingCollisionFrames = 0;
             _pendingCollider = null;
+            return;
+        }
+
+        if (TreeHitReactions.IsTree(other))
+        {
+            TreeHitReactions.TryBeginTreeFallFromHit(
+                other,
+                GetComponent<Collider>(),
+                transform.position,
+                _lastVelocity,
+                Mathf.Max(_lastVelocity.magnitude, 4f));
             return;
         }
 
@@ -1224,6 +1272,17 @@ public class ShuttleTrackObstacle : MonoBehaviour
 
             if (IsPlayerCarCollider(hit))
                 continue;
+
+            if (TreeHitReactions.IsTree(hit))
+            {
+                TreeHitReactions.TryBeginTreeFallFromHit(
+                    hit,
+                    GetComponent<Collider>(),
+                    transform.position,
+                    _lastVelocity,
+                    Mathf.Max(_lastVelocity.magnitude, 4f));
+                return;
+            }
 
             var npc = hit.GetComponentInParent<NPCTrafficCar>();
             if (npc != null)

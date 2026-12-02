@@ -40,6 +40,9 @@ public class AmbientTrackParticles : MonoBehaviour
 
     public void Initialize(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         _player = player;
         _filled.Clear();
         _lastClosestIdx = 0;
@@ -47,6 +50,9 @@ public class AmbientTrackParticles : MonoBehaviour
         EnsureSystem();
         _ps.Clear(true);
         _ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+        if (_meter == null)
+            _meter = FindObjectOfType<TrackDistanceMeter>();
 
         if (!TrackPathSampling.RebuildPathFromRoadCenterline(generator, _path, ref _cum, out _totalLength))
             return;
@@ -85,7 +91,7 @@ public class AmbientTrackParticles : MonoBehaviour
 
         var main = _ps.main;
         main.simulationSpace = ParticleSystemSimulationSpace.World;
-        main.cullingMode = ParticleSystemCullingMode.AlwaysSimulate;
+        main.cullingMode = ParticleSystemCullingMode.Automatic;
         main.maxParticles = Mathf.Max(main.maxParticles, maxLiveParticles);
         main.emitterVelocityMode = ParticleSystemEmitterVelocityMode.Transform;
 

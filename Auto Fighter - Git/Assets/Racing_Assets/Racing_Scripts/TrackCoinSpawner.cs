@@ -161,6 +161,9 @@ public class TrackCoinSpawner : MonoBehaviour
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
         RebuildPath();
@@ -244,12 +247,19 @@ public class TrackCoinSpawner : MonoBehaviour
         }
 
         // Despawn behind
-        float despawnThreshold = playerDist - despawnBehindDistance;
+        float despawnThreshold = VoidWallWorldCull.DespawnBeforeAlong(playerDist, despawnBehindDistance);
         _toRemove.Clear();
         foreach (var kvp in _coinsBySlot)
         {
             float slotDist = kvp.Key * coinSpacing;
-            if (slotDist < despawnThreshold)
+            if (kvp.Value && VoidWallWorldCull.IsNearPlayer(kvp.Value.transform.position))
+                continue;
+            if (kvp.Value && VoidWallWorldCull.HasWorldPassedDeathPoint(kvp.Value.transform.position))
+            {
+                Destroy(kvp.Value);
+                _toRemove.Add(kvp.Key);
+            }
+            else if (slotDist < despawnThreshold)
             {
                 if (kvp.Value) Destroy(kvp.Value);
                 _toRemove.Add(kvp.Key);

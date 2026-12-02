@@ -43,6 +43,26 @@ public class VintageTVController : MonoBehaviour
     [Tooltip("How fast boost intensity eases back to zero after boost ends.")]
     [SerializeField] private float boostEaseOutSpeed = 4f;
 
+    [Header("Void Wall")]
+    [Tooltip("Extra CRT intensity added when the car is at the void (gap 0). Zero at the spawn follow-offset.")]
+    [Range(0f, 2f)]
+    [SerializeField] private float voidIntensityAdd = 0.3325f;
+    [Tooltip("Extra grain/static added at the void.")]
+    [Range(0f, 2f)]
+    [SerializeField] private float voidNoiseAdd = 0.4025f;
+    [Range(0f, 1f)]
+    [SerializeField] private float voidJitterAdd = 0.22f;
+    [Range(0f, 1f)]
+    [SerializeField] private float voidChromaticAdd = 0.14f;
+    [Tooltip("Hard cap on CRT blend from void closeness. Keep below 1 so the car stays readable through the cone. Crash bursts ignore this.")]
+    [SerializeField, Range(0.2f, 0.95f)] private float voidMaxIntensity = 0.88f;
+    [Tooltip("Hard cap on grain from void closeness. Crash bursts ignore this.")]
+    [SerializeField, Range(0f, 2f)] private float voidMaxNoise = 1.05f;
+    [Tooltip("No extra void static until wall closeness reaches this (0 = far, 1 = on you). Normal chase sits below this so racing stays clean.")]
+    [SerializeField, Range(0f, 0.9f)] private float voidStaticStart = 0.16f;
+    [Tooltip("How fast live void closeness eases into the CRT look. Higher = snappier.")]
+    [SerializeField, Min(0.1f)] private float voidProximitySmooth = 4.2f;
+
     [Header("Time Scale")]
     [SerializeField] private float timeScale = 1f;
 
@@ -79,9 +99,19 @@ public class VintageTVController : MonoBehaviour
     [Tooltip("Hold the final death-explosion color flip before it starts fading.")]
     [SerializeField, Min(0f)] private float deathExplosionColorFlipHoldSeconds = 0.4f;
 
+    [Header("Out of Fuel Static")]
+    [Tooltip("CRT blend the moment the tank hits empty, one frame before the impact hold. 0.4 is 40% static.")]
+    [SerializeField, Range(0f, 0.9f)] private float outOfFuelStaticIntensity = 0.4f;
+    [Tooltip("CRT blend when the wall has closed in. Stays under 1 so the car and track stay visible.")]
+    [SerializeField, Range(0.05f, 0.92f)] private float outOfFuelMaxIntensity = 0.75f;
+    [Tooltip("Grain at the empty-tank moment.")]
+    [SerializeField, Range(0f, 0.95f)] private float outOfFuelStaticNoise = 0.55f;
+    [Tooltip("Grain when the wall has closed in. Stays under full so the picture is not solid snow.")]
+    [SerializeField, Range(0f, 0.95f)] private float outOfFuelMaxNoise = 0.82f;
+
     [Header("Out of Fuel Flare")]
-    [Tooltip("CRT spike severity when the tank first hits empty. Controls pulse strength directly (not clamped by crash floor / non-fatal peak).")]
-    [SerializeField, Min(0f)] private float outOfFuelFlareSeverity = 0.9f;
+    [Tooltip("Unused for the coast look. The empty-tank static above is the sustained picture. Kept so existing scene values stay.")]
+    [SerializeField, Min(0f)] private float outOfFuelFlareSeverity = 0.175f;
     [Tooltip("How long to hold the spiked look before easing out (seconds).")]
     [SerializeField, Min(0f)] private float outOfFuelFlareHoldSeconds = 2.0f;
     [Tooltip("Ease-out speed after the hold. Lower = longer stretch. Uses crash ease if <= 0.")]
@@ -118,6 +148,9 @@ public class VintageTVController : MonoBehaviour
     private float _defaultChromatic;
     private float _defaultTimeScale;
 
+    private float _voidProximity01;
+    private float _voidProximityTarget;
+
     private bool _introOverrideActive;
     private VintageTVLookSettings _introLook = new VintageTVLookSettings();
     private bool _introBlendOutActive;
@@ -136,8 +169,11 @@ public class VintageTVController : MonoBehaviour
     private static readonly int ID_ColorFlip = Shader.PropertyToID("_ColorFlip");
     private static readonly int ID_ColorFlipGain = Shader.PropertyToID("_ColorFlipGain");
 
-    /// <summary>True while a run-start intro is forcing CRT look settings (including blend-out).</summary>
+        /// <summary>True while a run-start intro is forcing CRT look settings (including blend-out).</summary>
     public bool IsIntroOverrideActive => _introOverrideActive || _introBlendOutActive;
+
+    /// <summary>True only while DAY/RUN text is holding full intro static (not the blend-out).</summary>
+    public bool IsIntroHoldActive => _introOverrideActive;
 
     private void Awake()
     {
@@ -185,6 +221,13 @@ public class VintageTVController : MonoBehaviour
         if (allowKeyboardToggles && Input.GetKeyDown(toggleKey))
             effectEnabled = !effectEnabled;
 
+        float dt = Time.unscaledDeltaTime;
+        if (dt <= 0f)
+            dt = Time.deltaTime;
+
+        // Keep tracking live wall static during DAY N hold/blend so the fade lands on it.
+        TickVoidProximity(dt);
+
         // Run-start intro owns the material until cleared / blended out.
         if (_introOverrideActive)
         {
@@ -197,8 +240,6 @@ public class VintageTVController : MonoBehaviour
             TickIntroBlendOut();
             return;
         }
-
-        float dt = Time.unscaledDeltaTime;
 
         // Color flip always fades (hit flips + final explosion) — never permanently frozen.
         TickColorFlip(dt);
@@ -257,6 +298,28 @@ public class VintageTVController : MonoBehaviour
     }
 
     /// <summary>
+    /// 0 at the wall's spawn follow-offset, 1 when the car is at the void.
+    /// Extra static is added on top of the normal CRT look.
+    /// </summary>
+    public void SetVoidProximity01(float proximity01)
+    {
+        _voidProximityTarget = Mathf.Clamp01(proximity01);
+    }
+
+    private void TickVoidProximity(float dt)
+    {
+        // Hold the 40% empty-tank static through the preview frame and the impact freeze.
+        if (CameraFollow.ImpactStaticLocked || CameraFollow.ImpactFramesHeld)
+            return;
+
+        float voidRate = Mathf.Max(0.1f, voidProximitySmooth);
+        _voidProximity01 = Mathf.MoveTowards(
+            _voidProximity01,
+            _voidProximityTarget,
+            voidRate * Mathf.Max(0f, dt));
+    }
+
+    /// <summary>
     /// Clear crash/boost spikes and restore the authored CRT defaults.
     /// Call when leaving results for skill tree or quick-restarting a run.
     /// </summary>
@@ -287,7 +350,8 @@ public class VintageTVController : MonoBehaviour
 
     /// <summary>
     /// End intro override. If <paramref name="blendSeconds"/> &gt; 0, lerp CRT params
-    /// from the intro look back to gameplay defaults over that duration; otherwise snap.
+    /// from the intro look into the live gameplay look (including void-goo static);
+    /// otherwise snap to that look.
     /// </summary>
     public void EndIntroOverride(float blendSeconds = 0f)
     {
@@ -303,12 +367,14 @@ public class VintageTVController : MonoBehaviour
         VintageTVLookSettings from = _introLook != null
             ? _introLook.Clone()
             : VintageTVLookSettings.CreateMaxNoiseDefaults();
+        // Land on the live wall static, not a lagged / zeroed proximity from the DAY N hold.
+        _voidProximity01 = _voidProximityTarget;
         _introBlendFrom = from;
         _introOverrideActive = false;
         _introBlendOutActive = true;
         _introBlendDuration = blendSeconds;
         _introBlendElapsed = 0f;
-        ApplyLerpedIntroLook(from, 0f);
+        ApplyLerpedIntroLook(from, CaptureGameplayLookSettings(), 0f);
     }
 
     private void CancelIntroOverride()
@@ -328,27 +394,24 @@ public class VintageTVController : MonoBehaviour
     private void FinishIntroOverrideImmediate()
     {
         CancelIntroOverride();
-        ApplyDefaultsToMaterial();
-        // Re-sync public fields so the next dynamic push starts from defaults.
-        baseIntensity = _defaultIntensity;
-        noise = _defaultNoise;
-        scanlineStrength = _defaultScanlineStrength;
-        scanlineDensity = _defaultScanlineDensity;
-        jitter = _defaultJitter;
-        vignette = _defaultVignette;
-        chromatic = _defaultChromatic;
-        timeScale = _defaultTimeScale;
+        RestoreDefaultLookFields();
+        if (ShouldDriveDynamicEffects())
+            PushToMaterial();
+        else
+            ApplyDefaultsToMaterial();
     }
 
     private void TickIntroBlendOut()
     {
+        if (_car == null)
+            TryBindToActiveCar();
+
         _introBlendElapsed += Time.unscaledDeltaTime;
         float u = _introBlendDuration > 0f
             ? Mathf.Clamp01(_introBlendElapsed / _introBlendDuration)
             : 1f;
-        // Smoothstep so the settle into defaults reads less linear/harsh.
         float eased = u * u * (3f - 2f * u);
-        ApplyLerpedIntroLook(_introBlendFrom, eased);
+        ApplyLerpedIntroLook(_introBlendFrom, CaptureGameplayLookSettings(), eased);
 
         if (u >= 1f)
             FinishIntroOverrideImmediate();
@@ -369,7 +432,7 @@ public class VintageTVController : MonoBehaviour
         ApplyLookSettingsToMaterial(look);
     }
 
-    private void ApplyLerpedIntroLook(VintageTVLookSettings from, float t01)
+    private void ApplyLerpedIntroLook(VintageTVLookSettings from, VintageTVLookSettings to, float t01)
     {
         if (vintageMat == null) return;
 
@@ -382,19 +445,10 @@ public class VintageTVController : MonoBehaviour
 
         if (from == null)
             from = VintageTVLookSettings.CreateMaxNoiseDefaults();
+        if (to == null)
+            to = CaptureGameplayLookSettings();
 
-        VintageTVLookSettings blended = new VintageTVLookSettings
-        {
-            intensity = Mathf.Lerp(from.intensity, _defaultIntensity, t01),
-            noise = Mathf.Lerp(from.noise, _defaultNoise, t01),
-            scanlineStrength = Mathf.Lerp(from.scanlineStrength, _defaultScanlineStrength, t01),
-            scanlineDensity = Mathf.Lerp(from.scanlineDensity, _defaultScanlineDensity, t01),
-            jitter = Mathf.Lerp(from.jitter, _defaultJitter, t01),
-            vignette = Mathf.Lerp(from.vignette, _defaultVignette, t01),
-            chromatic = Mathf.Lerp(from.chromatic, _defaultChromatic, t01),
-            timeScale = Mathf.Lerp(from.timeScale, _defaultTimeScale, t01)
-        };
-        ApplyLookSettingsToMaterial(blended);
+        ApplyLookSettingsToMaterial(VintageTVLookSettings.Lerp(from, to, t01));
     }
 
     private void ApplyLookSettingsToMaterial(VintageTVLookSettings look)
@@ -459,6 +513,8 @@ public class VintageTVController : MonoBehaviour
     private void ResetToDefaultsImmediate()
     {
         UnbindCarEvents();
+        _voidProximity01 = 0f;
+        _voidProximityTarget = 0f;
         _boost01 = 0f;
         _crash01 = 0f;
         _crashHoldUntil = 0f;
@@ -475,6 +531,12 @@ public class VintageTVController : MonoBehaviour
         if (_introBlendOutActive)
             return;
 
+        RestoreDefaultLookFields();
+        ApplyDefaultsToMaterial();
+    }
+
+    private void RestoreDefaultLookFields()
+    {
         baseIntensity = _defaultIntensity;
         noise = _defaultNoise;
         scanlineStrength = _defaultScanlineStrength;
@@ -483,8 +545,6 @@ public class VintageTVController : MonoBehaviour
         vignette = _defaultVignette;
         chromatic = _defaultChromatic;
         timeScale = _defaultTimeScale;
-
-        ApplyDefaultsToMaterial();
     }
 
     private void ApplyDefaultsToMaterial()
@@ -599,10 +659,26 @@ public class VintageTVController : MonoBehaviour
             return;
         }
 
-        if (timedHold)
-            return;
+        float fuelFloor = OutOfFuelStaticFloor();
 
-        if (_crash01 <= 0.0001f && (!_crashFxOwnsColorFlip || _colorFlip01 <= 0.0001f))
+        if (timedHold)
+        {
+            if (fuelFloor > 0f)
+                _crash01 = Mathf.Max(_crash01, fuelFloor);
+            return;
+        }
+
+        // Empty tank keeps the flare. A real crash can still sit above it, then ease back to this floor.
+        if (fuelFloor > 0.0001f && _crash01 <= fuelFloor + 0.0001f
+            && (!_crashFxOwnsColorFlip || _colorFlip01 <= 0.0001f))
+        {
+            _crash01 = fuelFloor;
+            _crashFxFading = false;
+            _crashEaseOutSpeedOverride = -1f;
+            return;
+        }
+
+        if (_crash01 <= 0.0001f && fuelFloor <= 0.0001f && (!_crashFxOwnsColorFlip || _colorFlip01 <= 0.0001f))
         {
             FinishCrashFxFade();
             return;
@@ -636,12 +712,35 @@ public class VintageTVController : MonoBehaviour
             : 1f;
         float w = u * u * (3f - 2f * u);
 
-        _crash01 = Mathf.Lerp(_crashFxFadeFrom, 0f, w);
+        _crash01 = Mathf.Lerp(_crashFxFadeFrom, fuelFloor, w);
         if (_crashFxOwnsColorFlip)
             _colorFlip01 = Mathf.Lerp(_colorFlipFadeFrom, 0f, w);
 
-        if (u >= 1f)
-            FinishCrashFxFade();
+        if (u < 1f)
+            return;
+
+        if (fuelFloor > 0.0001f)
+        {
+            _crash01 = fuelFloor;
+            _crashFxFading = false;
+            _crashFxFadeElapsed = 0f;
+            _crashEaseOutSpeedOverride = -1f;
+            if (_crashFxOwnsColorFlip)
+            {
+                _colorFlip01 = 0f;
+                _crashFxOwnsColorFlip = false;
+                _colorFlipPeak = 0f;
+            }
+            return;
+        }
+
+        FinishCrashFxFade();
+    }
+
+    private float OutOfFuelStaticFloor()
+    {
+        // The empty-tank picture is the 40% static curve, not a crash-scale floor.
+        return 0f;
     }
 
     private float ResolveCrashFxFadeDuration()
@@ -741,18 +840,8 @@ public class VintageTVController : MonoBehaviour
     /// </summary>
     public void TriggerOutOfFuelFlare()
     {
-        float severity = Mathf.Max(0f, outOfFuelFlareSeverity);
-
-        _crash01 = Mathf.Max(_crash01, severity);
-        _crashFxPeak = Mathf.Max(_crashFxPeak, severity);
-        _crashFxFading = false;
-        _crashFxFadeElapsed = 0f;
-        _crashHoldUntil = Time.unscaledTime + Mathf.Max(0f, outOfFuelFlareHoldSeconds);
-        _crashEaseOutSpeedOverride = outOfFuelFlareEaseOutSpeed > 0f
-            ? outOfFuelFlareEaseOutSpeed
-            : crashEaseOutSpeed;
-
         // CarController also fires OnCrash for non-TV listeners on the same frame.
+        // The picture itself is the 40% static, not this old crash-scale flare.
         _suppressCrashColorFlipUntil = Time.unscaledTime + 0.2f;
 
         if (!IsIntroOverrideActive && ShouldDriveDynamicEffects())
@@ -789,17 +878,11 @@ public class VintageTVController : MonoBehaviour
             PushToMaterial();
     }
 
-    private void PushToMaterial()
+    /// <summary>
+    /// Live gameplay CRT look, including void-goo static. Used as the run-start intro blend target.
+    /// </summary>
+    private VintageTVLookSettings CaptureGameplayLookSettings()
     {
-        if (vintageMat == null) return;
-
-        if (!effectEnabled)
-        {
-            vintageMat.SetFloat(ID_Intensity, 0f);
-            vintageMat.SetFloat(ID_ColorFlip, 0f);
-            return;
-        }
-
         float crashScale = 1f + (_crash01 * crashIntensityAdd);
         float intensity = _defaultIntensity * crashScale;
 
@@ -813,25 +896,78 @@ public class VintageTVController : MonoBehaviour
         if (boostPulse)
             intensity += _boost01 * boostIntensityAdd;
 
-        intensity = Mathf.Clamp(intensity, 0f, maxShaderIntensity);
-
-        float noiseOut = Mathf.Clamp(_defaultNoise * crashScale, 0f, maxShaderNoise);
-        float chromaOut = Mathf.Clamp(_defaultChromatic * crashScale, 0f, maxShaderChromatic);
-        float jitterOut = Mathf.Clamp01(jitter * Mathf.Lerp(1f, 1.4f, Mathf.Clamp01(_crash01)));
+        // Racing stays clean. The empty tank starts at 40% static, then wall closeness
+        // raises blend and grain from that floor. The cap stays under a full wipe.
+        bool emptyTank = _car != null && _car.IsOutOfFuel;
+        float wall01 = emptyTank ? Mathf.Clamp01(_voidProximity01) : 0f;
+        float noiseAmt = _defaultNoise * crashScale;
+        float jitterAmt = jitter * Mathf.Lerp(1f, 1.4f, Mathf.Clamp01(_crash01));
+        float chromaticAmt = _defaultChromatic * crashScale;
+        if (emptyTank)
+        {
+            float floorI = Mathf.Clamp(outOfFuelStaticIntensity, 0f, 0.9f);
+            float capI = Mathf.Clamp(outOfFuelMaxIntensity, floorI, 0.92f);
+            float floorN = Mathf.Clamp(outOfFuelStaticNoise, 0f, 0.95f);
+            float capN = Mathf.Clamp(outOfFuelMaxNoise, floorN, 0.95f);
+            float coastI = Mathf.Lerp(floorI, capI, wall01);
+            float coastN = Mathf.Lerp(floorN, capN, wall01);
+            // A live crash burst can still sit above the coast. Otherwise the empty tank owns the picture.
+            if (_crash01 > 0.05f)
+            {
+                intensity = Mathf.Max(intensity, coastI);
+                noiseAmt = Mathf.Max(noiseAmt, coastN);
+                jitterAmt += wall01 * voidJitterAdd;
+                chromaticAmt += wall01 * voidChromaticAdd;
+            }
+            else
+            {
+                intensity = coastI;
+                noiseAmt = coastN;
+                jitterAmt = jitter + wall01 * voidJitterAdd;
+                chromaticAmt = _defaultChromatic + wall01 * voidChromaticAdd;
+            }
+        }
 
         float flip01 = Mathf.Clamp01(_colorFlip01);
-        float vignetteOut = flip01 > 0.0001f ? 0f : vignette;
+        return new VintageTVLookSettings
+        {
+            intensity = Mathf.Clamp(intensity, 0f, maxShaderIntensity),
+            noise = Mathf.Clamp(noiseAmt, 0f, maxShaderNoise),
+            scanlineStrength = scanlineStrength,
+            scanlineDensity = scanlineDensity,
+            jitter = Mathf.Clamp01(jitterAmt),
+            vignette = flip01 > 0.0001f ? 0f : vignette,
+            chromatic = Mathf.Clamp(chromaticAmt, 0f, maxShaderChromatic),
+            timeScale = timeScale
+        };
+    }
 
-        vintageMat.SetFloat(ID_Intensity, intensity);
-        vintageMat.SetFloat(ID_ScanlineStrength, scanlineStrength);
-        vintageMat.SetFloat(ID_ScanlineDensity, scanlineDensity);
-        vintageMat.SetFloat(ID_Jitter, jitterOut);
-        vintageMat.SetFloat(ID_Noise, noiseOut);
-        vintageMat.SetFloat(ID_Vignette, vignetteOut);
-        vintageMat.SetFloat(ID_Chromatic, chromaOut);
-        vintageMat.SetFloat(ID_TimeScale, timeScale);
-        vintageMat.SetFloat(ID_ColorFlip, flip01);
+    private void PushToMaterial()
+    {
+        if (vintageMat == null) return;
+
+        if (!effectEnabled)
+        {
+            vintageMat.SetFloat(ID_Intensity, 0f);
+            vintageMat.SetFloat(ID_ColorFlip, 0f);
+            return;
+        }
+
+        ApplyLookSettingsToMaterial(CaptureGameplayLookSettings());
+        vintageMat.SetFloat(ID_ColorFlip, Mathf.Clamp01(_colorFlip01));
         vintageMat.SetFloat(ID_ColorFlipGain, crashColorFlipGain);
+    }
+
+    /// <summary>
+    /// Extra void CRT is off until the wall is actually close, then ramps hard to the peak.
+    /// Typical chase closeness sits around 0.3–0.5 — that must stay at the normal TV look.
+    /// </summary>
+    private float VoidStaticVisual01(float proximity01)
+    {
+        float start = Mathf.Clamp(voidStaticStart, 0f, 0.9f);
+        float t = Mathf.InverseLerp(start, 1f, Mathf.Clamp01(proximity01));
+        t = Mathf.SmoothStep(0f, 1f, t);
+        return t * t;
     }
 }
 
@@ -875,6 +1011,24 @@ public class VintageTVLookSettings
             vignette = vignette,
             chromatic = chromatic,
             timeScale = timeScale
+        };
+    }
+
+    public static VintageTVLookSettings Lerp(VintageTVLookSettings from, VintageTVLookSettings to, float t01)
+    {
+        t01 = Mathf.Clamp01(t01);
+        if (from == null) from = CreateMaxNoiseDefaults();
+        if (to == null) to = new VintageTVLookSettings();
+        return new VintageTVLookSettings
+        {
+            intensity = Mathf.Lerp(from.intensity, to.intensity, t01),
+            noise = Mathf.Lerp(from.noise, to.noise, t01),
+            scanlineStrength = Mathf.Lerp(from.scanlineStrength, to.scanlineStrength, t01),
+            scanlineDensity = Mathf.Lerp(from.scanlineDensity, to.scanlineDensity, t01),
+            jitter = Mathf.Lerp(from.jitter, to.jitter, t01),
+            vignette = Mathf.Lerp(from.vignette, to.vignette, t01),
+            chromatic = Mathf.Lerp(from.chromatic, to.chromatic, t01),
+            timeScale = Mathf.Lerp(from.timeScale, to.timeScale, t01)
         };
     }
 }

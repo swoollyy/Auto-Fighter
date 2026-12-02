@@ -149,6 +149,8 @@ public class ThrownObstacle : MonoBehaviour
         _initialized = true;
         _hasImpacted = false;
         _impactCrashPopupFired = false;
+        _directBlastSkipId = 0;
+        _directCarId = 0;
 
         // derive plain impact radius from collider footprint (world-ish)
         _impactRadius = DeriveFootprintRadius(_col);
@@ -210,7 +212,16 @@ public class ThrownObstacle : MonoBehaviour
 
     void FixedUpdate()
     {
-        if (!_initialized || _hasImpacted) return;
+        if (!_initialized) return;
+
+        if (VoidWallWorldCull.HasWorldPassedDeathPoint(_landPos) ||
+            VoidWallWorldCull.HasWorldPassedDeathPoint(transform.position))
+        {
+            ExplodeOrDeactivate();
+            return;
+        }
+
+        if (_hasImpacted) return;
 
         // Update close-call tracking: distance to active car
         if (enableCloseCall && _director != null && _director.PlayerTransform != null)
@@ -237,6 +248,13 @@ public class ThrownObstacle : MonoBehaviour
             target += Vector3.up * bow;
         }
 
+        Vector3 from = _rb != null ? _rb.position : transform.position;
+        if (TrySweepImpact(from, target, out Collider swept, out Vector3 sweptPoint, out Vector3 sweptNormal))
+        {
+            ResolveImpact(swept, sweptPoint, sweptNormal, Mathf.Max(_speed, 8f));
+            return;
+        }
+
         _rb.MovePosition(target);
 
         if (orientToMotion)
@@ -249,16 +267,179 @@ public class ThrownObstacle : MonoBehaviour
         if (_travelT >= 1f) OnArrived();
     }
 
-    private static bool IsDirectHitTarget(Collider other)
+    static readonly Collider[] SweepOverlap = new Collider[64];
+    static readonly RaycastHit[] SweepCasts = new RaycastHit[64];
+    int _directBlastSkipId;
+    int _directCarId;
+
+    static bool IsGameplayHit(Collider other)
     {
         if (other == null) return false;
         return other.GetComponentInParent<CarController>() != null
+            || other.GetComponentInParent<TrackCreature>() != null
+            || other.GetComponentInParent<NPCTrafficCar>() != null
             || other.GetComponentInParent<RacingObstacle>() != null
             || other.GetComponentInParent<CrossTrackObstacle>() != null
             || other.GetComponentInParent<TrackObstacleBounceBack>() != null
             || other.GetComponentInParent<ShuttleTrackObstacle>() != null
             || other.GetComponentInParent<RollingLogAlongTrack>() != null
+            || other.GetComponentInParent<TrackSideShooterObstacle>() != null
+            || other.GetComponentInParent<GorillaThrownProp>() != null
             || other.GetComponentInParent<ThrownObstacle>() != null;
+    }
+
+    bool IsSelfCollider(Collider other)
+    {
+        if (other == null) return true;
+        Transform t = other.transform;
+        return t == transform || t.IsChildOf(transform);
+    }
+
+    static bool IsGroundCollider(Collider other)
+    {
+        if (other == null) return true;
+        if (other is TerrainCollider) return true;
+        int ground = LayerMask.GetMask("Road", "RoadSurface", "Grass", "Water");
+        return (ground & (1 << other.gameObject.layer)) != 0;
+    }
+
+    static bool IsIgnoredVolume(Collider other)
+    {
+        if (other == null) return true;
+        if (other.GetComponentInParent<CoinPickup>() != null) return true;
+        if (other.isTrigger && other.GetComponentInParent<CarController>() != null)
+            return true;
+        if (other.isTrigger && other.GetComponentInParent<CarForcefield>() != null)
+            return true;
+        int skip = LayerMask.GetMask("Coin", "Forcefield", "UI", "Ignore Raycast", "TransparentFX");
+        if (skip != 0 && (skip & (1 << other.gameObject.layer)) != 0 && !IsGameplayHit(other))
+            return true;
+        return false;
+    }
+
+    bool CanImpactNow(Collider other)
+    {
+        if (other == null || _hasImpacted) return false;
+        if (IsSelfCollider(other) || IsIgnoredVolume(other)) return false;
+        if (IsGroundCollider(other))
+            return _travelT >= 0.92f;
+        if (IsGameplayHit(other)) return true;
+        // Props with a rigidbody (kinematic movers included) always count.
+        // Static world meshes wait until the dive is almost down, so hills do not detonate it.
+        if (!other.isTrigger)
+        {
+            Rigidbody body = other.attachedRigidbody != null
+                ? other.attachedRigidbody
+                : other.GetComponentInParent<Rigidbody>();
+            if (body != null && body.GetComponentInParent<CarController>() == null)
+                return true;
+        }
+        if (other.isTrigger || _travelT < 0.92f) return false;
+        int bit = 1 << other.gameObject.layer;
+        return (_hitLayers.value & bit) != 0;
+    }
+
+    float SweepRadius()
+    {
+        float radius = 0.45f;
+        if (_col != null)
+        {
+            Bounds b = _col.bounds;
+            radius = Mathf.Max(b.extents.x, b.extents.y, b.extents.z);
+        }
+        return Mathf.Max(0.35f, radius);
+    }
+
+    int ImpactQueryMask()
+    {
+        // Beasts live on Wall, which the thrown-obstacle hit mask does not include.
+        // Query everything except ground, coins, and UI, then CanImpactNow decides.
+        int mask = ~0;
+        int ignore = LayerMask.GetMask("Road", "RoadSurface", "Grass", "Water", "UI", "Ignore Raycast", "TransparentFX", "Coin");
+        if (ignore != 0)
+            mask &= ~ignore;
+        mask |= _hitLayers.value;
+        return mask;
+    }
+
+    bool TrySweepImpact(Vector3 from, Vector3 to, out Collider hit, out Vector3 point, out Vector3 normal)
+    {
+        hit = null;
+        point = to;
+        normal = Vector3.up;
+
+        float radius = SweepRadius();
+        int mask = ImpactQueryMask();
+        if (TryClosestImpactOverlap(from, radius, mask, out hit, out point))
+        {
+            normal = (from - point).sqrMagnitude > 1e-6f ? (from - point).normalized : Vector3.up;
+            return true;
+        }
+
+        Vector3 delta = to - from;
+        float dist = delta.magnitude;
+        if (dist < 0.02f)
+            return false;
+
+        Vector3 dir = delta / dist;
+        int casts = Physics.SphereCastNonAlloc(from, radius * 0.85f, dir, SweepCasts, dist, mask, QueryTriggerInteraction.Collide);
+        float groundDist = float.MaxValue;
+        float bestDist = float.MaxValue;
+        Collider best = null;
+        Vector3 bestPoint = to;
+        Vector3 bestNormal = Vector3.up;
+        for (int i = 0; i < casts; i++)
+        {
+            RaycastHit rh = SweepCasts[i];
+            Collider c = rh.collider;
+            if (c == null || IsSelfCollider(c))
+                continue;
+            if (IsGroundCollider(c))
+            {
+                if (rh.distance < groundDist)
+                    groundDist = rh.distance;
+                continue;
+            }
+            if (!CanImpactNow(c) || rh.distance >= bestDist)
+                continue;
+            bestDist = rh.distance;
+            best = c;
+            bestPoint = rh.point;
+            bestNormal = rh.normal.sqrMagnitude > 1e-6f ? rh.normal : Vector3.up;
+        }
+
+        if (best != null && bestDist <= groundDist + radius + 0.35f)
+        {
+            hit = best;
+            point = bestPoint;
+            normal = bestNormal;
+            return true;
+        }
+
+        return TryClosestImpactOverlap(to, radius, mask, out hit, out point);
+    }
+
+    bool TryClosestImpactOverlap(Vector3 center, float radius, int mask, out Collider hit, out Vector3 point)
+    {
+        hit = null;
+        point = center;
+        int count = Physics.OverlapSphereNonAlloc(center, radius, SweepOverlap, mask, QueryTriggerInteraction.Collide);
+        float best = float.MaxValue;
+        for (int i = 0; i < count; i++)
+        {
+            Collider c = SweepOverlap[i];
+            SweepOverlap[i] = null;
+            if (!CanImpactNow(c) || IsGroundCollider(c))
+                continue;
+            Vector3 closest = c.ClosestPoint(center);
+            float d = (closest - center).sqrMagnitude;
+            if (d >= best)
+                continue;
+            best = d;
+            hit = c;
+            point = closest;
+        }
+        return hit != null;
     }
 
     private void OnArrived()
@@ -279,8 +460,6 @@ public class ThrownObstacle : MonoBehaviour
             return;
         }
 
-        SpawnImpactVFX(impactPos, Vector3.up);
-
         if (_explosive)
         {
             if (!_previewRingSpawned) SpawnRing();
@@ -289,6 +468,7 @@ public class ThrownObstacle : MonoBehaviour
         }
         else
         {
+            SpawnImpactVFX(impactPos, Vector3.up);
             if (Time.time >= _suppressExplodeUntil)
                 TryThrownImpactCrashPopup(impactPos);
 
@@ -330,6 +510,14 @@ public class ThrownObstacle : MonoBehaviour
     /// </summary>
     private static int GetBlastDisplacementRootId(Collider c)
     {
+        var creature = c.GetComponentInParent<TrackCreature>();
+        if (creature != null) return creature.gameObject.GetInstanceID();
+        var shooter = c.GetComponentInParent<TrackSideShooterObstacle>();
+        if (shooter != null) return shooter.gameObject.GetInstanceID();
+        var npc = c.GetComponentInParent<NPCTrafficCar>();
+        if (npc != null) return npc.gameObject.GetInstanceID();
+        var gorilla = c.GetComponentInParent<GorillaThrownProp>();
+        if (gorilla != null) return gorilla.gameObject.GetInstanceID();
         var log = c.GetComponentInParent<RollingLogAlongTrack>();
         if (log != null) return log.gameObject.GetInstanceID();
         var bounce = c.GetComponentInParent<TrackObstacleBounceBack>();
@@ -358,17 +546,18 @@ public class ThrownObstacle : MonoBehaviour
 
     private void ApplyBlastPhysicsOverlaps(Vector3 pos, float radius, bool isExplosive)
     {
-        Collider[] hits = Physics.OverlapSphere(pos, radius, _hitLayers.value, QueryTriggerInteraction.Ignore);
+        Collider[] hits = Physics.OverlapSphere(pos, radius, ImpactQueryMask(), QueryTriggerInteraction.Collide);
         var processed = new HashSet<int>();
 
         foreach (var c in hits)
         {
-            if (c == null) continue;
+            if (c == null || IsSelfCollider(c)) continue;
 
             var car = c.GetComponentInParent<CarController>();
             if (car != null)
             {
                 int cid = car.gameObject.GetInstanceID();
+                if (cid == _directCarId) continue;
                 if (!processed.Add(cid)) continue;
 
                 float d = Vector3.Distance(car.transform.position, pos);
@@ -390,6 +579,7 @@ public class ThrownObstacle : MonoBehaviour
             }
 
             int oid = GetBlastDisplacementRootId(c);
+            if (oid == _directBlastSkipId) continue;
             if (!processed.Add(oid)) continue;
 
             TryApplyBlastDisplacement(c, pos, radius, isExplosive);
@@ -398,6 +588,28 @@ public class ThrownObstacle : MonoBehaviour
 
     private void TryApplyBlastDisplacement(Collider c, Vector3 blastCenter, float blastRadius, bool isExplosive)
     {
+        var creature = c.GetComponentInParent<TrackCreature>();
+        if (creature != null)
+        {
+            creature.ApplyProjectileImpact(_col != null ? _col : c, Mathf.Max(_speed, isExplosive ? 12f : 8f));
+            return;
+        }
+
+        var npcCar = c.GetComponentInParent<NPCTrafficCar>();
+        if (npcCar != null)
+        {
+            npcCar.ForceCrashFromForcefield(blastCenter, Mathf.Max(_speed, 8f), _col != null ? _col : c);
+            return;
+        }
+
+        var sideShooter = c.GetComponentInParent<TrackSideShooterObstacle>();
+        if (sideShooter != null && !sideShooter.IsKnockedOffBase)
+        {
+            Vector3 shove = HorizontalAwayFromBlast(blastCenter, sideShooter.transform.position);
+            sideShooter.ConvertToPhysicsOnHit(shove * Mathf.Max(10f, _explosionImpulse) + Vector3.up * 5f);
+            return;
+        }
+
         Vector3 closest = c.ClosestPoint(blastCenter);
         float distH = Vector2.Distance(
             new Vector2(closest.x, closest.z),
@@ -412,7 +624,9 @@ public class ThrownObstacle : MonoBehaviour
         var rollingLog = c.GetComponentInParent<RollingLogAlongTrack>();
         if (rollingLog != null)
         {
-            rollingLog.ApplyBeastStrike(blastCenter, Mathf.Max(6f, baseImpulse * 1.15f));
+            // A scripted log wins the contact and launches this prop itself.
+            if (!rollingLog.IsScriptedAlongPath)
+                rollingLog.ApplyBeastStrike(blastCenter, Mathf.Max(6f, baseImpulse * 1.15f));
             return;
         }
 
@@ -437,6 +651,18 @@ public class ThrownObstacle : MonoBehaviour
         var obstacle = c.GetComponentInParent<RacingObstacle>();
         if (obstacle != null)
         {
+            if (obstacle.Type == ObstacleTyping.Tree)
+            {
+                TreeHitReactions.TryBeginTreeFallFromHit(
+                    c,
+                    _col,
+                    blastCenter,
+                    HorizontalAwayFromBlast(blastCenter, closest),
+                    Mathf.Max(6f, baseImpulse),
+                    fastFall: true);
+                return;
+            }
+
             Rigidbody obr = EnsureRigidbodyForObstacle(obstacle.gameObject);
             if (obr != null)
             {
@@ -557,126 +783,182 @@ public class ThrownObstacle : MonoBehaviour
 
     void OnCollisionEnter(Collision collision)
     {
-        if (_hasImpacted) return;
-
-        var other = collision.collider;
-        if (((1 << other.gameObject.layer) & _hitLayers.value) == 0) return;
-
-        // Mid-dive: only react to cars/obstacles. Road/world must not detonate the meteor early.
-        if (!IsDirectHitTarget(other) && _travelT < 0.92f)
+        if (collision == null || collision.collider == null)
+            return;
+        if (!CanImpactNow(collision.collider))
             return;
 
-        bool hitCar = false;
-
-        // If collided with a RacingObstacle, apply knockback to that obstacle
-        var ro = other.GetComponentInParent<RacingObstacle>();
-        if (ro != null)
-        {
-            var shuttle = ro.GetComponentInChildren<ShuttleTrackObstacle>(true);
-            if (shuttle) shuttle.ConvertToPhysicsOnHit();
-
-            Rigidbody obr = EnsureRigidbodyForObstacle(ro.gameObject);
-            if (obr != null)
-            {
-                if (obr.mass < 0.01f) obr.mass = Mathf.Max(0.1f, 10f);
-
-                Vector3 away = (obr.position - transform.position).normalized;
-                float mass = Mathf.Max(0.01f, obr.mass);
-                Vector3 impulse = away * (_explosionImpulse * 0.7f * mass);
-                obr.AddForce(impulse, ForceMode.Impulse);
-            }
-
-            ro.ApplyDamage(_explosive ? 10f : 5f);
-
-            if (_explosive)
-            {
-                SpawnRing();
-
-                Vector3 contactPoint = transform.position;
-                Vector3 normal = Vector3.up;
-                if (collision.contactCount > 0)
-                {
-                    var ct = collision.GetContact(0);
-                    contactPoint = ct.point;
-                    normal = ct.normal;
-                }
-
-                SpawnImpactVFX(contactPoint, normal);
-                _director?.NotifyProjectileExploded(this, contactPoint, _explosionRadius);
-                _hasImpacted = true;
-                ExplodeAt(contactPoint, skipCrashPopup: false);
-                return;
-            }
-        }
-
-        // Car collision should still hurt (even non-explosive)
-        var car = other.GetComponentInParent<CarController>();
-        if (car != null)
-        {
-            hitCar = true;
-            if (Time.time < _suppressExplodeUntil)
-            {
-                SpawnImpactVFX(transform.position, Vector3.up);
-                _hasImpacted = true;
-                ExplodeOrDeactivate();
-                return;
-            }
-
-            float impactSpeed = collision.relativeVelocity.magnitude;
-            float min = car.MinImpactSpeed;
-            float max = car.MaxImpactSpeed;
-            impactSpeed = Mathf.Clamp(impactSpeed, min, max);
-
-            Vector3 hitDir = (car.transform.position - transform.position).normalized;
-
-            Vector3 contactPoint = collision.contactCount > 0
-                ? collision.GetContact(0).point
-                : car.transform.position;
-
-            float severity = Mathf.InverseLerp(min, max, impactSpeed);
-            car.ApplyExternalCrashDamage(hitDir, impactSpeed, contactPoint, severity, transform, _rb);
-        }
-
-        // For all other cases treat as impact and deactivate / explode depending on type
-        _hasImpacted = true;
-
-        Vector3 impactPoint = _landPos;
-        Vector3 nrm = Vector3.up;
+        Vector3 point = transform.position;
+        Vector3 normal = Vector3.up;
         if (collision.contactCount > 0)
         {
-            var contact = collision.GetContact(0);
-            impactPoint = contact.point;
-            nrm = contact.normal;
+            ContactPoint contact = collision.GetContact(0);
+            point = contact.point;
+            normal = contact.normal;
         }
 
-        // Prefer the scripted landing point when we're already near the end of the dive.
-        if (_travelT >= 0.85f)
-            impactPoint = _landPos;
+        float impactSpeed = Mathf.Max(collision.relativeVelocity.magnitude, _speed, 8f);
+        ResolveImpact(collision.collider, point, normal, impactSpeed);
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!CanImpactNow(other))
+            return;
+        Vector3 point = other.ClosestPoint(transform.position);
+        ResolveImpact(other, point, Vector3.up, Mathf.Max(_speed, 8f));
+    }
+
+    void ResolveImpact(Collider other, Vector3 point, Vector3 normal, float impactSpeed)
+    {
+        if (_hasImpacted || other == null || !CanImpactNow(other))
+            return;
+
+        _hasImpacted = true;
+        _directBlastSkipId = 0;
+        _directCarId = 0;
+
+        if (_rb != null)
+        {
+            _rb.velocity = Vector3.zero;
+            _rb.angularVelocity = Vector3.zero;
+            _rb.position = point;
+        }
+        transform.position = point;
 
         if (Time.time < _suppressExplodeUntil)
         {
-            SpawnImpactVFX(impactPoint, nrm);
+            SpawnImpactVFX(point, normal);
             ExplodeOrDeactivate();
             return;
         }
 
+        bool handled = ApplyDirectHitReaction(other, point, impactSpeed);
+        if (handled && other.GetComponentInParent<CarController>() == null)
+            _directBlastSkipId = GetBlastDisplacementRootId(other);
+
+        bool hitCar = other.GetComponentInParent<CarController>() != null;
         if (_explosive)
         {
             if (!_previewRingSpawned) SpawnRing();
-            SpawnImpactVFX(impactPoint, nrm);
-            _director?.NotifyProjectileExploded(this, impactPoint, _explosionRadius);
-            ExplodeAt(impactPoint, skipCrashPopup: hitCar);
+            _director?.NotifyProjectileExploded(this, point, _explosionRadius);
+            ExplodeAt(point, skipCrashPopup: hitCar);
         }
         else
         {
             if (!hitCar)
-                TryThrownImpactCrashPopup(impactPoint);
-            SpawnImpactVFX(impactPoint, nrm);
-            // Plain mid-air car hit: still apply small impact zone at contact.
-            if (hitCar)
-                ApplyPlainImpactZone(impactPoint);
+                TryThrownImpactCrashPopup(point);
+            SpawnImpactVFX(point, normal);
+            ApplyPlainImpactZone(point);
+            GameManager_Racing.Instance?.HandleProjectileProximity(point, _impactRadius);
             ExplodeOrDeactivate();
         }
+    }
+
+    bool ApplyDirectHitReaction(Collider other, Vector3 point, float impactSpeed)
+    {
+        var creature = other.GetComponentInParent<TrackCreature>();
+        if (creature != null)
+        {
+            creature.ApplyProjectileImpact(_col != null ? _col : other, impactSpeed);
+            return true;
+        }
+
+        var npc = other.GetComponentInParent<NPCTrafficCar>();
+        if (npc != null)
+        {
+            npc.ForceCrashFromForcefield(point, impactSpeed, _col != null ? _col : other);
+            return true;
+        }
+
+        var shooter = other.GetComponentInParent<TrackSideShooterObstacle>();
+        if (shooter != null)
+        {
+            if (!shooter.IsKnockedOffBase)
+            {
+                Vector3 shove = shooter.transform.position - point;
+                shove.y = 0f;
+                if (shove.sqrMagnitude < 0.0001f)
+                    shove = transform.forward;
+                shove.Normalize();
+                shooter.ConvertToPhysicsOnHit(shove * Mathf.Max(10f, _explosionImpulse) + Vector3.up * 5f);
+            }
+            return true;
+        }
+
+        var ro = other.GetComponentInParent<RacingObstacle>();
+        if (ro != null)
+        {
+            if (ro.Type == ObstacleTyping.Tree)
+            {
+                TreeHitReactions.TryBeginTreeFallFromHit(
+                    other,
+                    _col,
+                    point,
+                    _rb != null ? _rb.velocity : (point - _spawnPos),
+                    Mathf.Max(impactSpeed, 5f),
+                    fastFall: true);
+            }
+            else
+            {
+                var shuttle = ro.GetComponentInChildren<ShuttleTrackObstacle>(true);
+                if (shuttle) shuttle.ConvertToPhysicsOnHit();
+
+                Rigidbody obr = EnsureRigidbodyForObstacle(ro.gameObject);
+                if (obr != null)
+                {
+                    if (obr.mass < 0.01f) obr.mass = Mathf.Max(0.1f, 10f);
+                    Vector3 away = obr.position - point;
+                    if (away.sqrMagnitude < 0.0001f) away = Vector3.up;
+                    away.Normalize();
+                    float mass = Mathf.Max(0.01f, obr.mass);
+                    obr.AddForce(away * (_explosionImpulse * 0.7f * mass), ForceMode.Impulse);
+                }
+
+                ro.ApplyDamage(_explosive ? 10f : 5f);
+            }
+            return true;
+        }
+
+        var bounce = other.GetComponentInParent<TrackObstacleBounceBack>();
+        if (bounce != null)
+        {
+            Vector3 planar = HorizontalAwayFromBlast(point, bounce.transform.position);
+            bounce.ApplyRollingLogRam(planar, Mathf.Max(6f, _explosionImpulse), Mathf.Max(2f, _explosionImpulse * 0.4f), point);
+            return true;
+        }
+
+        var cross = other.GetComponentInParent<CrossTrackObstacle>();
+        if (cross != null)
+        {
+            cross.ApplyRollingLogRam(HorizontalAwayFromBlast(point, cross.transform.position), Mathf.Max(6f, _explosionImpulse));
+            return true;
+        }
+
+        var log = other.GetComponentInParent<RollingLogAlongTrack>();
+        if (log != null)
+        {
+            if (!log.IsScriptedAlongPath)
+                log.ApplyBeastStrike(point, Mathf.Max(impactSpeed, 6f));
+            return true;
+        }
+
+        var car = other.GetComponentInParent<CarController>();
+        if (car != null)
+        {
+            _directCarId = car.gameObject.GetInstanceID();
+            float min = car.MinImpactSpeed;
+            float max = car.MaxImpactSpeed;
+            float speed = Mathf.Clamp(impactSpeed, min, Mathf.Max(min, max));
+            Vector3 hitDir = car.transform.position - point;
+            if (hitDir.sqrMagnitude < 0.0001f) hitDir = -car.transform.forward;
+            hitDir.Normalize();
+            float severity = Mathf.InverseLerp(min, Mathf.Max(min + 0.01f, max), speed);
+            car.ApplyExternalCrashDamage(hitDir, speed, point, severity, transform, _rb);
+            return true;
+        }
+
+        return false;
     }
 
     public void DestroyByPlayer()
@@ -739,8 +1021,15 @@ public class ThrownObstacle : MonoBehaviour
         return found;
     }
 
+    private float ResolveImpactVisualRadius()
+    {
+        return _explosive ? _explosionRadius : _impactRadius;
+    }
+
     private void SpawnImpactVFX(Vector3 worldPos, Vector3 normal)
     {
+        MeteorImpactBubble.Play(worldPos, ResolveImpactVisualRadius(), _explosive);
+
         if (impactVFXPrefab == null) return;
 
         try

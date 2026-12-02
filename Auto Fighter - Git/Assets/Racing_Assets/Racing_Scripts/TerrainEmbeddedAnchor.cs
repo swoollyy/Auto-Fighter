@@ -29,6 +29,28 @@ public class TerrainEmbeddedAnchor : MonoBehaviour
         anchor.CaptureAndLock();
     }
 
+    /// <summary>
+    /// Removes embedded locks so a scripted tree fall can move the prop.
+    /// </summary>
+    public static void Release(Component c)
+    {
+        if (c == null) return;
+
+        var anchors = c.GetComponentsInParent<TerrainEmbeddedAnchor>(true);
+        for (int i = 0; i < anchors.Length; i++)
+        {
+            if (anchors[i] != null)
+                Object.Destroy(anchors[i]);
+        }
+
+        var childAnchors = c.GetComponentsInChildren<TerrainEmbeddedAnchor>(true);
+        for (int i = 0; i < childAnchors.Length; i++)
+        {
+            if (childAnchors[i] != null)
+                Object.Destroy(childAnchors[i]);
+        }
+    }
+
     private void Awake()
     {
         CaptureAndLock();

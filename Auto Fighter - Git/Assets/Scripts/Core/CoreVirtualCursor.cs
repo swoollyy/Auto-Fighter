@@ -132,6 +132,7 @@ namespace AutoFighter.Core
         private bool _wasCursorAllowedLastFrame;
         private readonly List<RaycastResult> _raycastResults = new List<RaycastResult>(32);
         private PointerEventData _activePointerData;
+        private GameObject _currentHover;
         private GameObject _pressedTarget;
         private GameObject _dragTarget;
         private bool _isPointerPressed;
@@ -266,6 +267,7 @@ namespace AutoFighter.Core
             if (!cursorAllowed)
             {
                 ReleaseActivePointerIfAny();
+                ClearHover();
                 if (autoSwitchInputMode)
                     DetectAndSwitchMode();
 
@@ -287,6 +289,7 @@ namespace AutoFighter.Core
             if (_mode == ControlMode.Mouse)
             {
                 ReleaseActivePointerIfAny();
+                ClearHover();
                 _screenPos = ClampToScreen(Input.mousePosition);
                 SaveTrackedScreenPosition(_screenPos);
                 ApplyScreenPosToCursor(_screenPos);
@@ -316,6 +319,7 @@ namespace AutoFighter.Core
 
             HandleNameEntryControllerShortcuts();
             UpdateControllerPointerState(stick != Vector2.zero);
+            RefreshHover();
             SyncUIInputModuleForMode();
         }
 
@@ -403,6 +407,7 @@ namespace AutoFighter.Core
 
             if (_mode == ControlMode.Mouse)
             {
+                ClearHover();
                 WarpSystemMouseToScreenPosition(_screenPos);
                 _lastMousePos = _screenPos;
             }
@@ -575,6 +580,43 @@ namespace AutoFighter.Core
 
             _nextAllowedControllerClickTime = CurrentTime() + GetCooldownForTarget(_pressedTarget);
             ResetPointerPressState();
+        }
+
+        private void RefreshHover()
+        {
+            if (_eventSystem == null) return;
+
+            var pointer = new PointerEventData(_eventSystem) { position = _screenPos };
+            _raycastResults.Clear();
+            _eventSystem.RaycastAll(pointer, _raycastResults);
+
+            GameObject leaf = _raycastResults.Count > 0 ? _raycastResults[0].gameObject : null;
+            GameObject enterTarget = leaf != null
+                ? ExecuteEvents.GetEventHandler<IPointerEnterHandler>(leaf)
+                : null;
+
+            if (enterTarget == _currentHover) return;
+
+            if (_currentHover != null)
+                ExecuteEvents.ExecuteHierarchy(_currentHover, pointer, ExecuteEvents.pointerExitHandler);
+
+            _currentHover = enterTarget;
+
+            if (_currentHover != null)
+                ExecuteEvents.ExecuteHierarchy(_currentHover, pointer, ExecuteEvents.pointerEnterHandler);
+        }
+
+        private void ClearHover()
+        {
+            if (_currentHover == null || _eventSystem == null)
+            {
+                _currentHover = null;
+                return;
+            }
+
+            var pointer = new PointerEventData(_eventSystem) { position = _screenPos };
+            ExecuteEvents.ExecuteHierarchy(_currentHover, pointer, ExecuteEvents.pointerExitHandler);
+            _currentHover = null;
         }
 
         private void ResetPointerPressState()

@@ -30,9 +30,11 @@ public class DialogueManager : MonoBehaviour
 
     private DialogueSequenceSO _currentSequence;
     private int _currentLineIndex;
-    private float _savedTimeScale = 1f;
+    private bool _pausedBySequence;
     private Coroutine _playRoutine;
     private bool _isPlaying;
+    /// <summary>Frame PlaySequence ran. Advance input that frame already belonged to the previous line.</summary>
+    private int _suppressAdvanceFrame = -1;
     private bool _hidGameCanvasForCurrentSequence;
     /// <summary>When true, EndSequence keeps the dialogue panel up so a goo iris can close over it.</summary>
     private bool _holdUiAfterComplete;
@@ -40,6 +42,19 @@ public class DialogueManager : MonoBehaviour
 
     /// <summary>True while a sequence is being played.</summary>
     public bool IsPlaying => _isPlaying;
+
+    public static bool BlocksDrivingInput
+    {
+        get
+        {
+            var dialogue = Instance;
+            if (dialogue == null) return false;
+            if (dialogue._isPlaying && dialogue._pausedBySequence) return true;
+            return Time.frameCount == dialogue._gameplayInputBlockFrame;
+        }
+    }
+
+    private int _gameplayInputBlockFrame = -1;
 
     /// <summary>
     /// Call from <see cref="OnSequenceCompleting"/> so the dialogue panel (and its goo bubbles)
@@ -98,6 +113,7 @@ public class DialogueManager : MonoBehaviour
 
     private void OnDestroy()
     {
+        ReleaseSequencePause();
         if (Instance == this)
             Instance = null;
     }
@@ -105,6 +121,10 @@ public class DialogueManager : MonoBehaviour
     private void Update()
     {
         if (!_isPlaying || _currentSequence == null || dialogueUI == null)
+            return;
+        // A click/hover that closed the previous line (or satisfied a tutorial hover) must not
+        // also skip the sequence that just started this frame.
+        if (Time.frameCount == _suppressAdvanceFrame)
             return;
 
         DialogueLineData line = GetCurrentLine();
@@ -144,6 +164,8 @@ public class DialogueManager : MonoBehaviour
         if (_playRoutine != null)
             StopCoroutine(_playRoutine);
 
+        _suppressAdvanceFrame = Time.frameCount;
+
         // Clear any prior lock before applying visibility / lock for this sequence.
         uiManagerRacing?.SetGameplayCanvasInputLocked(false);
 
@@ -152,11 +174,11 @@ public class DialogueManager : MonoBehaviour
         _isPlaying = true;
         _hidGameCanvasForCurrentSequence = false;
 
+        // Hard pause so slow-mo requests cannot put the race back in motion under the box.
         if (sequence.pauseGameWhilePlaying)
-        {
-            _savedTimeScale = Time.timeScale;
-            Time.timeScale = 0f;
-        }
+            HoldSequencePause();
+        else
+            ReleaseSequencePause();
 
         dialogueUI?.Show();
 
@@ -276,8 +298,7 @@ public class DialogueManager : MonoBehaviour
             _playRoutine = null;
         }
 
-        if (_currentSequence != null && _currentSequence.pauseGameWhilePlaying)
-            Time.timeScale = _savedTimeScale;
+        ReleaseSequencePause();
 
         DialogueSequenceSO completed = _currentSequence;
         _currentSequence = null;
@@ -286,6 +307,14 @@ public class DialogueManager : MonoBehaviour
         // Let tutorial / overlays (and init→skill-tree iris hold) run WHILE dialogue is still up.
         if (completed != null)
             OnSequenceCompleting?.Invoke(completed);
+
+        // Hovering Max Fuel (or another listener) can start the next sequence inside the callback
+        // above. Do not hide that line or unlock Play out from under it.
+        if (_isPlaying && _currentSequence != null)
+        {
+            FinishSequenceBookkeeping(completed);
+            return;
+        }
 
         if (_holdUiAfterComplete)
         {
@@ -308,6 +337,11 @@ public class DialogueManager : MonoBehaviour
             uiManagerRacing?.SetGameplayCanvasInputLocked(false);
         }
 
+        FinishSequenceBookkeeping(completed);
+    }
+
+    private void FinishSequenceBookkeeping(DialogueSequenceSO completed)
+    {
         if (completed != null && !string.IsNullOrEmpty(completed.setStoryFlagOnComplete))
         {
             NarrativeDirector.SetStoryFlag(completed.setStoryFlagOnComplete);
@@ -318,6 +352,21 @@ public class DialogueManager : MonoBehaviour
 
         if (completed != null)
             OnSequenceCompleted?.Invoke(completed);
+    }
+
+    private void HoldSequencePause()
+    {
+        if (_pausedBySequence) return;
+        _pausedBySequence = true;
+        TimeScaleHub.BeginPause(this);
+    }
+
+    private void ReleaseSequencePause()
+    {
+        if (!_pausedBySequence) return;
+        _pausedBySequence = false;
+        _gameplayInputBlockFrame = Time.frameCount;
+        TimeScaleHub.EndPause(this);
     }
 
     private void NotifyComplete(DialogueSequenceSO sequence)
@@ -331,7 +380,7 @@ public class DialogueManager : MonoBehaviour
         if (!_isPlaying)
             return;
         if (_currentSequence != null && _currentSequence.pauseGameWhilePlaying)
-            Time.timeScale = _savedTimeScale;
+            ReleaseSequencePause();
         _isPlaying = false;
         _currentSequence = null;
         _currentLineIndex = 0;

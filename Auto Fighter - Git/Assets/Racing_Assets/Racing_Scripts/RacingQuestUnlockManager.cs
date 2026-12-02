@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 public enum RacingQuestType
 {
     Forcefield = 0,
     Turret = 1,
-    CoinFriend = 2
+    GrappleHook = 2
 }
 
 public enum RacingQuestRunItem
@@ -14,7 +15,7 @@ public enum RacingQuestRunItem
     None = -1,
     Forcefield = 0,
     Turret = 1,
-    CoinFriend = 2
+    GrappleHook = 2
 }
 
 [DisallowMultipleComponent]
@@ -23,7 +24,8 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
     [Serializable]
     private struct QuestTuning
     {
-        public int forcefieldNoHpDeathRunsRequired;
+        [FormerlySerializedAs("forcefieldNoHpDeathRunsRequired")]
+        public int forcefieldCrashesRequired;
         public int turretMashCompletionsRequired;
         public int coinFriendCoinsCollectedRequired;
     }
@@ -67,7 +69,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
     [Header("Quest Requirements")]
     [SerializeField] private QuestTuning tuning = new QuestTuning
     {
-        forcefieldNoHpDeathRunsRequired = 5,
+        forcefieldCrashesRequired = 5,
         turretMashCompletionsRequired = 20,
         coinFriendCoinsCollectedRequired = 800
     };
@@ -79,40 +81,41 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
     [Header("Testing Overrides")]
     [SerializeField] private bool testAutoCompleteForcefieldQuest;
     [SerializeField] private bool testAutoCompleteTurretQuest;
-    [SerializeField] private bool testAutoCompleteCoinFriendQuest;
+    [FormerlySerializedAs("testAutoCompleteCoinFriendQuest")]
+    [SerializeField] private bool testAutoCompleteGrappleQuest;
 
     private static RacingQuestUnlockManager _instance;
 
-    private int _forcefieldNoHpDeathRunCompletions;
+    private int _forcefieldCrashes;
     private int _turretMashCompletions;
-    private int _coinFriendCoinsCollected;
+    private int _grappleCoinsCollected;
 
     private bool _forcefieldUnlocked;
     private bool _turretUnlocked;
-    private bool _coinFriendUnlocked;
+    private bool _grappleUnlocked;
     private bool _forcefieldItemOwned;
     private bool _turretItemOwned;
-    private bool _coinFriendItemOwned;
+    private bool _grappleItemOwned;
     private int _unlockedItemSlots;
     [SerializeField] private RacingQuestRunItem[] equippedItems = Array.Empty<RacingQuestRunItem>();
     [SerializeField] private RacingQuestRunItem[] unlockedItemOrder = Array.Empty<RacingQuestRunItem>();
 
-    private const string KeyForcefieldNoHpDeathRunCompletions = "Quest_ForcefieldNoHpDeathRunCompletions_v1";
+    private const string KeyForcefieldCrashes = "Quest_ForcefieldCrashes_v1";
     private const string KeyTurretMashCompletions = "Quest_TurretMashCompletions_v1";
-    private const string KeyCoinFriendCoinsCollected = "Quest_CoinFriendCoins_v1";
+    private const string KeyGrappleCoinsCollected = "Quest_CoinFriendCoins_v1";
     private const string KeyForcefieldUnlocked = "Quest_ForcefieldUnlocked_v1";
     private const string KeyTurretUnlocked = "Quest_TurretUnlocked_v1";
-    private const string KeyCoinFriendUnlocked = "Quest_CoinFriendUnlocked_v1";
+    private const string KeyGrappleUnlocked = "Quest_CoinFriendUnlocked_v1";
     private const string KeyUnlockedItemSlots = "Quest_ItemSlots_v1";
     private const string KeyEquippedItemsCsv = "Quest_EquippedItemsCsv_v1";
     private const string KeyUnlockedItemOrderCsv = "Quest_UnlockedItemOrder_v1";
     private const string KeyForcefieldItemOwned = "Quest_ItemOwned_Forcefield_v1";
     private const string KeyTurretItemOwned = "Quest_ItemOwned_Turret_v1";
-    private const string KeyCoinFriendItemOwned = "Quest_ItemOwned_CoinFriend_v1";
+    private const string KeyGrappleItemOwned = "Quest_ItemOwned_CoinFriend_v1";
 
     public bool IsForcefieldUnlocked => _forcefieldUnlocked;
     public bool IsTurretUnlocked => _turretUnlocked;
-    public bool IsCoinFriendUnlocked => _coinFriendUnlocked;
+    public bool IsGrappleHookUnlocked => _grappleUnlocked;
     public int UnlockedItemSlots => Mathf.Clamp(_unlockedItemSlots, 1, Mathf.Max(1, maxItemSlots));
     public IReadOnlyList<RacingQuestRunItem> EquippedItems => equippedItems;
     public IReadOnlyList<RacingQuestRunItem> UnlockedItemsInInventoryOrder => unlockedItemOrder;
@@ -134,16 +137,16 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
 
     public void ClearAllData()
     {
-        _forcefieldNoHpDeathRunCompletions = 0;
+        _forcefieldCrashes = 0;
         _turretMashCompletions = 0;
-        _coinFriendCoinsCollected = 0;
+        _grappleCoinsCollected = 0;
 
         _forcefieldUnlocked = false;
         _turretUnlocked = false;
-        _coinFriendUnlocked = false;
+        _grappleUnlocked = false;
         _forcefieldItemOwned = false;
         _turretItemOwned = false;
-        _coinFriendItemOwned = false;
+        _grappleItemOwned = false;
 
         _unlockedItemSlots = Mathf.Clamp(defaultUnlockedItemSlots, 1, Mathf.Max(1, maxItemSlots));
         equippedItems = new RacingQuestRunItem[Mathf.Max(1, maxItemSlots)];
@@ -151,18 +154,18 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
             equippedItems[i] = RacingQuestRunItem.None;
         unlockedItemOrder = Array.Empty<RacingQuestRunItem>();
 
-        PlayerPrefs.DeleteKey(KeyForcefieldNoHpDeathRunCompletions);
+        PlayerPrefs.DeleteKey(KeyForcefieldCrashes);
         PlayerPrefs.DeleteKey(KeyTurretMashCompletions);
-        PlayerPrefs.DeleteKey(KeyCoinFriendCoinsCollected);
+        PlayerPrefs.DeleteKey(KeyGrappleCoinsCollected);
         PlayerPrefs.DeleteKey(KeyForcefieldUnlocked);
         PlayerPrefs.DeleteKey(KeyTurretUnlocked);
-        PlayerPrefs.DeleteKey(KeyCoinFriendUnlocked);
+        PlayerPrefs.DeleteKey(KeyGrappleUnlocked);
         PlayerPrefs.DeleteKey(KeyUnlockedItemSlots);
         PlayerPrefs.DeleteKey(KeyEquippedItemsCsv);
         PlayerPrefs.DeleteKey(KeyUnlockedItemOrderCsv);
         PlayerPrefs.DeleteKey(KeyForcefieldItemOwned);
         PlayerPrefs.DeleteKey(KeyTurretItemOwned);
-        PlayerPrefs.DeleteKey(KeyCoinFriendItemOwned);
+        PlayerPrefs.DeleteKey(KeyGrappleItemOwned);
         PlayerPrefs.Save();
 
         // If testing overrides are enabled in inspector, immediately re-apply them
@@ -171,22 +174,23 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
 
         OnQuestProgressChanged?.Invoke(RacingQuestType.Forcefield);
         OnQuestProgressChanged?.Invoke(RacingQuestType.Turret);
-        OnQuestProgressChanged?.Invoke(RacingQuestType.CoinFriend);
+        OnQuestProgressChanged?.Invoke(RacingQuestType.GrappleHook);
         OnInventoryChanged?.Invoke();
     }
 
-    public void RecordForcefieldEligibleRunCompletion(bool diedFromHp)
+    /// <summary>
+    /// One accepted crash into an obstacle, car, or creature. Ignored until The Taskmaster
+    /// has unlocked quests. Repeat colliders on the same target are filtered by the caller.
+    /// </summary>
+    public void RecordObstacleCollision(int amount = 1)
     {
         if (!HelpPatronProgress.AreQuestsAndInventoryUnlocked) return;
-        if (diedFromHp) return;
-        _forcefieldNoHpDeathRunCompletions += 1;
+        if (amount <= 0 || _forcefieldUnlocked) return;
+        _forcefieldCrashes += amount;
         SaveState();
         EvaluateUnlocks(true);
         OnQuestProgressChanged?.Invoke(RacingQuestType.Forcefield);
     }
-
-    // Legacy compatibility: forcefield quest no longer progresses from obstacle collisions.
-    public void RecordObstacleCollision(int amount = 1) { }
 
     public void RecordCrashMashCompletion(int amount = 1)
     {
@@ -202,10 +206,10 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
     {
         if (!HelpPatronProgress.AreQuestsAndInventoryUnlocked) return;
         if (amount <= 0) return;
-        _coinFriendCoinsCollected += amount;
+        _grappleCoinsCollected += amount;
         SaveState();
         EvaluateUnlocks(true);
-        OnQuestProgressChanged?.Invoke(RacingQuestType.CoinFriend);
+        OnQuestProgressChanged?.Invoke(RacingQuestType.GrappleHook);
     }
 
     public QuestProgressSnapshot GetSnapshot(RacingQuestType questType)
@@ -217,10 +221,10 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
                 {
                     questType = RacingQuestType.Forcefield,
                     title = "Forcefield",
-                    description = "Complete runs without dying from HP loss.",
+                    description = "Crash into obstacles, cars, or creatures.",
                     reward = "Unlocks Forcefield unlock-node purchase.",
-                    current = _forcefieldNoHpDeathRunCompletions,
-                    required = Mathf.Max(1, tuning.forcefieldNoHpDeathRunsRequired),
+                    current = _forcefieldCrashes,
+                    required = Mathf.Max(1, tuning.forcefieldCrashesRequired),
                     unlocked = _forcefieldUnlocked
                 };
 
@@ -239,13 +243,13 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
             default:
                 return new QuestProgressSnapshot
                 {
-                    questType = RacingQuestType.CoinFriend,
-                    title = "Collection Friend",
+                    questType = RacingQuestType.GrappleHook,
+                    title = "Grapple Hook",
                     description = "Collect a certain total amount of coins.",
-                    reward = "Unlocks Collection Friend unlock-node purchase.",
-                    current = _coinFriendCoinsCollected,
+                    reward = "Unlocks Grapple Hook unlock-node purchase.",
+                    current = _grappleCoinsCollected,
                     required = Mathf.Max(1, tuning.coinFriendCoinsCollectedRequired),
-                    unlocked = _coinFriendUnlocked
+                    unlocked = _grappleUnlocked
                 };
         }
     }
@@ -288,8 +292,10 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
                 return _forcefieldItemOwned;
             case RacingQuestRunItem.Turret:
                 return _turretItemOwned;
+            case RacingQuestRunItem.GrappleHook:
+                return _grappleItemOwned;
             default:
-                return _coinFriendItemOwned;
+                return false;
         }
     }
 
@@ -304,8 +310,8 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
             case SkillType.TurretUnlock:
                 if (!_turretItemOwned) { _turretItemOwned = true; changed = true; }
                 break;
-            case SkillType.CoinFriendUnlock:
-                if (!_coinFriendItemOwned) { _coinFriendItemOwned = true; changed = true; }
+            case SkillType.GrappleHookUnlock:
+                if (!_grappleItemOwned) { _grappleItemOwned = true; changed = true; }
                 break;
         }
 
@@ -389,9 +395,9 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
 
     private void EvaluateUnlocks(bool fireEvents)
     {
-        bool ffNow = _forcefieldNoHpDeathRunCompletions >= Mathf.Max(1, tuning.forcefieldNoHpDeathRunsRequired);
+        bool ffNow = _forcefieldCrashes >= Mathf.Max(1, tuning.forcefieldCrashesRequired);
         bool turretNow = _turretMashCompletions >= Mathf.Max(1, tuning.turretMashCompletionsRequired);
-        bool coinNow = _coinFriendCoinsCollected >= Mathf.Max(1, tuning.coinFriendCoinsCollectedRequired);
+        bool grappleNow = _grappleCoinsCollected >= Mathf.Max(1, tuning.coinFriendCoinsCollectedRequired);
 
         if (ffNow && !_forcefieldUnlocked)
         {
@@ -407,11 +413,11 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
             if (fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.Turret);
         }
 
-        if (coinNow && !_coinFriendUnlocked)
+        if (grappleNow && !_grappleUnlocked)
         {
-            _coinFriendUnlocked = true;
-            AddUnlockedItemIfMissing(RacingQuestRunItem.CoinFriend);
-            if (fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.CoinFriend);
+            _grappleUnlocked = true;
+            AddUnlockedItemIfMissing(RacingQuestRunItem.GrappleHook);
+            if (fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.GrappleHook);
         }
 
         EnsureUnlockedItemOrderConsistency();
@@ -433,7 +439,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
 
         if (testAutoCompleteForcefieldQuest)
         {
-            _forcefieldNoHpDeathRunCompletions = Mathf.Max(_forcefieldNoHpDeathRunCompletions, Mathf.Max(1, tuning.forcefieldNoHpDeathRunsRequired));
+            _forcefieldCrashes = Mathf.Max(_forcefieldCrashes, Mathf.Max(1, tuning.forcefieldCrashesRequired));
             if (!_forcefieldUnlocked && fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.Forcefield);
             _forcefieldUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.Forcefield);
@@ -451,13 +457,13 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
             changed = true;
         }
 
-        if (testAutoCompleteCoinFriendQuest)
+        if (testAutoCompleteGrappleQuest)
         {
-            _coinFriendCoinsCollected = Mathf.Max(_coinFriendCoinsCollected, Mathf.Max(1, tuning.coinFriendCoinsCollectedRequired));
-            if (!_coinFriendUnlocked && fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.CoinFriend);
-            _coinFriendUnlocked = true;
-            AddUnlockedItemIfMissing(RacingQuestRunItem.CoinFriend);
-            if (fireEvents) OnQuestProgressChanged?.Invoke(RacingQuestType.CoinFriend);
+            _grappleCoinsCollected = Mathf.Max(_grappleCoinsCollected, Mathf.Max(1, tuning.coinFriendCoinsCollectedRequired));
+            if (!_grappleUnlocked && fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.GrappleHook);
+            _grappleUnlocked = true;
+            AddUnlockedItemIfMissing(RacingQuestRunItem.GrappleHook);
+            if (fireEvents) OnQuestProgressChanged?.Invoke(RacingQuestType.GrappleHook);
             changed = true;
         }
 
@@ -471,16 +477,16 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
 
     private void LoadState()
     {
-        _forcefieldNoHpDeathRunCompletions = Mathf.Max(0, PlayerPrefs.GetInt(KeyForcefieldNoHpDeathRunCompletions, 0));
+        _forcefieldCrashes = Mathf.Max(0, PlayerPrefs.GetInt(KeyForcefieldCrashes, 0));
         _turretMashCompletions = Mathf.Max(0, PlayerPrefs.GetInt(KeyTurretMashCompletions, 0));
-        _coinFriendCoinsCollected = Mathf.Max(0, PlayerPrefs.GetInt(KeyCoinFriendCoinsCollected, 0));
+        _grappleCoinsCollected = Mathf.Max(0, PlayerPrefs.GetInt(KeyGrappleCoinsCollected, 0));
 
         _forcefieldUnlocked = PlayerPrefs.GetInt(KeyForcefieldUnlocked, 0) == 1;
         _turretUnlocked = PlayerPrefs.GetInt(KeyTurretUnlocked, 0) == 1;
-        _coinFriendUnlocked = PlayerPrefs.GetInt(KeyCoinFriendUnlocked, 0) == 1;
+        _grappleUnlocked = PlayerPrefs.GetInt(KeyGrappleUnlocked, 0) == 1;
         _forcefieldItemOwned = PlayerPrefs.GetInt(KeyForcefieldItemOwned, 0) == 1;
         _turretItemOwned = PlayerPrefs.GetInt(KeyTurretItemOwned, 0) == 1;
-        _coinFriendItemOwned = PlayerPrefs.GetInt(KeyCoinFriendItemOwned, 0) == 1;
+        _grappleItemOwned = PlayerPrefs.GetInt(KeyGrappleItemOwned, 0) == 1;
 
         _unlockedItemSlots = Mathf.Clamp(
             PlayerPrefs.GetInt(KeyUnlockedItemSlots, Mathf.Max(1, defaultUnlockedItemSlots)),
@@ -498,16 +504,16 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
 
     private void SaveState()
     {
-        PlayerPrefs.SetInt(KeyForcefieldNoHpDeathRunCompletions, _forcefieldNoHpDeathRunCompletions);
+        PlayerPrefs.SetInt(KeyForcefieldCrashes, _forcefieldCrashes);
         PlayerPrefs.SetInt(KeyTurretMashCompletions, _turretMashCompletions);
-        PlayerPrefs.SetInt(KeyCoinFriendCoinsCollected, _coinFriendCoinsCollected);
+        PlayerPrefs.SetInt(KeyGrappleCoinsCollected, _grappleCoinsCollected);
 
         PlayerPrefs.SetInt(KeyForcefieldUnlocked, _forcefieldUnlocked ? 1 : 0);
         PlayerPrefs.SetInt(KeyTurretUnlocked, _turretUnlocked ? 1 : 0);
-        PlayerPrefs.SetInt(KeyCoinFriendUnlocked, _coinFriendUnlocked ? 1 : 0);
+        PlayerPrefs.SetInt(KeyGrappleUnlocked, _grappleUnlocked ? 1 : 0);
         PlayerPrefs.SetInt(KeyForcefieldItemOwned, _forcefieldItemOwned ? 1 : 0);
         PlayerPrefs.SetInt(KeyTurretItemOwned, _turretItemOwned ? 1 : 0);
-        PlayerPrefs.SetInt(KeyCoinFriendItemOwned, _coinFriendItemOwned ? 1 : 0);
+        PlayerPrefs.SetInt(KeyGrappleItemOwned, _grappleItemOwned ? 1 : 0);
         PlayerPrefs.SetInt(KeyUnlockedItemSlots, UnlockedItemSlots);
         PlayerPrefs.SetString(KeyEquippedItemsCsv, SerializeEquippedItemsCsv());
         PlayerPrefs.SetString(KeyUnlockedItemOrderCsv, SerializeCsv(unlockedItemOrder));
@@ -544,7 +550,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         for (int i = 0; i < parts.Length; i++)
         {
             if (!int.TryParse(parts[i], out int value)) continue;
-            if (value < (int)RacingQuestRunItem.None || value > (int)RacingQuestRunItem.CoinFriend) continue;
+            if (value < (int)RacingQuestRunItem.None || value > (int)RacingQuestRunItem.GrappleHook) continue;
             list.Add((RacingQuestRunItem)value);
         }
         return list.ToArray();
@@ -592,7 +598,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
     {
         AddIfQuestUnlocked(RacingQuestRunItem.Forcefield, _forcefieldUnlocked);
         AddIfQuestUnlocked(RacingQuestRunItem.Turret, _turretUnlocked);
-        AddIfQuestUnlocked(RacingQuestRunItem.CoinFriend, _coinFriendUnlocked);
+        AddIfQuestUnlocked(RacingQuestRunItem.GrappleHook, _grappleUnlocked);
 
         if (unlockedItemOrder == null) return;
         var list = new List<RacingQuestRunItem>(unlockedItemOrder.Length);
@@ -617,7 +623,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         {
             case RacingQuestRunItem.Forcefield: return _forcefieldUnlocked;
             case RacingQuestRunItem.Turret: return _turretUnlocked;
-            case RacingQuestRunItem.CoinFriend: return _coinFriendUnlocked;
+            case RacingQuestRunItem.GrappleHook: return _grappleUnlocked;
             default: return false;
         }
     }
@@ -630,7 +636,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         bool changed = false;
         if (!_forcefieldItemOwned && skillMgr.GetLevel(SkillType.ForcefieldUnlock) > 0) { _forcefieldItemOwned = true; changed = true; }
         if (!_turretItemOwned && skillMgr.GetLevel(SkillType.TurretUnlock) > 0) { _turretItemOwned = true; changed = true; }
-        if (!_coinFriendItemOwned && skillMgr.GetLevel(SkillType.CoinFriendUnlock) > 0) { _coinFriendItemOwned = true; changed = true; }
+        if (!_grappleItemOwned && skillMgr.GetLevel(SkillType.GrappleHookUnlock) > 0) { _grappleItemOwned = true; changed = true; }
         if (changed) SaveState();
     }
 }

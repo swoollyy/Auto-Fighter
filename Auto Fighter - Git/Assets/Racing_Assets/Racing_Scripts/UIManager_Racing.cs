@@ -1,3 +1,6 @@
+using System.Collections;
+using System.Collections.Generic;
+using DG.Tweening;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -41,6 +44,27 @@ public class UIManager_Racing : MonoBehaviour
     [Header("In-Run UI")]
     [SerializeField] private TMP_Text runCoinsLiveText;      // e.g. "Coins: 0"
     [SerializeField] private TMP_Text runSprocketsLiveText;  // "Sprockets: 0"
+
+    [Header("Coin HUD Feedback")]
+    [Tooltip("Optional. Auto-created under the live coin counter if left empty.")]
+    [SerializeField] private TMP_Text runCoinsGainPopupText;
+    [SerializeField, Min(0.05f)] private float coinTickerMinDuration = 0.18f;
+    [SerializeField, Min(0.05f)] private float coinTickerMaxDuration = 0.7f;
+    [SerializeField, Min(0.01f)] private float coinTickerSecondsPerCoin = 0.05f;
+    [SerializeField] private Vector2 coinGainPopupOffset = new Vector2(0f, -22f);
+    [SerializeField] private Color coinGainPopupColor = new Color(1f, 0.9f, 0.35f, 1f);
+    [SerializeField, Min(0f)] private float coinGainPopupHold = 0.2f;
+    [SerializeField, Min(0.05f)] private float coinGainPopupFade = 0.45f;
+    [SerializeField, Min(0.05f)] private float coinGainPopupPopDuration = 0.12f;
+    [SerializeField, Min(1f)] private float coinCounterPopScale = 1.18f;
+    [SerializeField, Min(0.02f)] private float coinCounterPopUp = 0.08f;
+    [SerializeField, Min(0.02f)] private float coinCounterPopDown = 0.16f;
+
+    [Header("Run Complete Reveal")]
+    [SerializeField, Min(0f)] private float runEndLineStagger = 0.18f;
+    [SerializeField, Min(1f)] private float runEndLinePopScale = 1.22f;
+    [SerializeField, Min(0.02f)] private float runEndLinePopUp = 0.1f;
+    [SerializeField, Min(0.02f)] private float runEndLinePopDown = 0.14f;
 
     [Header("Run Complete UI")]
     [SerializeField] private GameObject runCompleteRoot;
@@ -130,12 +154,22 @@ public class UIManager_Racing : MonoBehaviour
     private bool _sectionLocked;
     private UISection _lockedSection;
 
+    private float _displayedRunCoins;
+    private int _runCoinsTarget;
+    private Tween _coinTickerTween;
+    private Sequence _coinGainPopupTween;
+    private Tween _coinCounterPopTween;
+    private int _coinGainPopupAmount;
+    private Coroutine _runCompleteRevealRoutine;
+    private readonly List<RectTransform> _runCompleteLineRects = new List<RectTransform>(8);
+
     /// <summary>
     /// Called by GameManager_Racing once the car is spawned.
     /// </summary>
     public void BindCar(CarController carController)
     {
         car = carController;
+        FuelWarningBanner.Ensure().SetTrackedCar(carController);
         if (driftBoostHoldBar == null && gameCanvas != null)
             driftBoostHoldBar = gameCanvas.GetComponentInChildren<DriftBoostHoldBarUI>(true);
 
@@ -148,6 +182,12 @@ public class UIManager_Racing : MonoBehaviour
     public void Awake()
     {
         InitializeMashGaugeGradient();
+    }
+
+    private void OnDisable()
+    {
+        KillCoinHudTweens();
+        StopRunCompleteReveal(restoreVisible: true);
     }
 
     private void Start()
@@ -196,6 +236,8 @@ public class UIManager_Racing : MonoBehaviour
             return;
         }
 
+        FuelWarningBanner.Ensure().SetTrackedCar(car);
+
         // Fuel bar
         if (fuelFillImage != null)
             fuelFillImage.fillAmount = car.FuelPercent;
@@ -209,17 +251,22 @@ public class UIManager_Racing : MonoBehaviour
                 fuelText.text = $"Fuel - {FormatResourceValue(car.CurrentFuel)} / {FormatResourceValue(car.MaxFuel)}";
         }
 
-        // HP bar
-        if (hpFillImage != null)
-            hpFillImage.fillAmount = car.HPPercent;
+        bool hideHp = car.FuelFocusSoftCrash;
+        if (hpFillImage != null && hpFillImage.gameObject.activeSelf == hideHp)
+            hpFillImage.gameObject.SetActive(!hideHp);
 
-        // HP text
-        if (hpText != null)
+        if (!hideHp)
         {
-            if (showHPAsPercent)
-                hpText.text = $"Health - {FormatPercent01(car.HPPercent)}%";
-            else
-                hpText.text = $"Health - {FormatResourceValue(car.CurrentHP)} / {FormatResourceValue(car.MaxHP)}";
+            if (hpFillImage != null)
+                hpFillImage.fillAmount = car.HPPercent;
+
+            if (hpText != null)
+            {
+                if (showHPAsPercent)
+                    hpText.text = $"Health - {FormatPercent01(car.HPPercent)}%";
+                else
+                    hpText.text = $"Health - {FormatResourceValue(car.CurrentHP)} / {FormatResourceValue(car.MaxHP)}";
+            }
         }
 
         if (speedometerText != null)
@@ -339,6 +386,8 @@ public class UIManager_Racing : MonoBehaviour
                 : "LMB / X: Skill Tree    RMB / V / Triangle: Play Again";
         }
 
+        BeginRunCompleteReveal();
+
         if (runCompleteRoot)
             runCompleteRoot.SetActive(true);
 
@@ -359,10 +408,39 @@ public class UIManager_Racing : MonoBehaviour
         return RacingUiNumberFormat.ToDisplayString(Mathf.Max(0f, value));
     }
 
-    public void UpdateRunCoins(int coinsThisRun)
+    public void UpdateRunCoins(int coinsThisRun, bool animate = true)
     {
-        if (runCoinsLiveText)
-            runCoinsLiveText.text = $"Coins: {coinsThisRun}";
+        coinsThisRun = Mathf.Max(0, coinsThisRun);
+        int previousTarget = _runCoinsTarget;
+        _runCoinsTarget = coinsThisRun;
+
+        bool canAnimate = animate
+            && runCoinsLiveText != null
+            && runCoinsLiveText.gameObject.activeInHierarchy;
+
+        if (canAnimate && coinsThisRun > previousTarget)
+        {
+            ShowCoinGainPopup(coinsThisRun - previousTarget);
+            PunchCoinCounter();
+        }
+    
+        if (!canAnimate || Mathf.Approximately(_displayedRunCoins, coinsThisRun))
+        {
+            SnapRunCoinsDisplay(coinsThisRun);
+            return;
+        }
+
+        _coinTickerTween?.Kill();
+        float delta = Mathf.Abs(coinsThisRun - _displayedRunCoins);
+        float duration = Mathf.Clamp(delta * coinTickerSecondsPerCoin, coinTickerMinDuration, coinTickerMaxDuration);
+        _coinTickerTween = DOTween.To(
+                () => _displayedRunCoins,
+                value => ApplyDisplayedRunCoins(value),
+                coinsThisRun,
+                duration)
+            .SetEase(Ease.OutQuad)
+            .SetUpdate(true)
+            .SetTarget(this);
     }
 
     public void ShowRunCoins()
@@ -370,6 +448,7 @@ public class UIManager_Racing : MonoBehaviour
         if (runCoinsLiveText)
             runCoinsLiveText.gameObject.SetActive(true);
 
+        EnsureCoinGainPopup();
         ShowRunSprockets();
 
         HideTotalCoins();
@@ -378,6 +457,9 @@ public class UIManager_Racing : MonoBehaviour
 
     public void HideRunCoins()
     {
+        KillCoinHudTweens();
+        HideCoinGainPopup();
+
         if (runCoinsLiveText)
             runCoinsLiveText.gameObject.SetActive(false);
 
@@ -400,6 +482,8 @@ public class UIManager_Racing : MonoBehaviour
 
     public void HideRunComplete()
     {
+        StopRunCompleteReveal(restoreVisible: true);
+
         if (runCompleteRoot)
             runCompleteRoot.SetActive(false);
 
@@ -825,7 +909,10 @@ public class UIManager_Racing : MonoBehaviour
             inGameDefaultSectionRoot.SetActive(isInGame || isCrashMash);
 
         if (runCompleteRoot != null && !isRunEnd)
+        {
+            StopRunCompleteReveal(restoreVisible: true);
             runCompleteRoot.SetActive(false);
+        }
 
         if (crashRecoveryRoot != null)
             crashRecoveryRoot.SetActive(isCrashMash);
@@ -835,6 +922,275 @@ public class UIManager_Racing : MonoBehaviour
             if (loadingOverlayRoot != null)
                 loadingOverlayRoot.SetActive(isLoading);
         }
+    }
+
+    private void SnapRunCoinsDisplay(int coins)
+    {
+        _coinTickerTween?.Kill();
+        _coinTickerTween = null;
+        _runCoinsTarget = coins;
+        ApplyDisplayedRunCoins(coins);
+    }
+
+    private void ApplyDisplayedRunCoins(float value)
+    {
+        _displayedRunCoins = value;
+        if (runCoinsLiveText)
+            runCoinsLiveText.text = $"Coins: {Mathf.RoundToInt(value)}";
+    }
+
+    private void KillCoinHudTweens()
+    {
+        _coinTickerTween?.Kill();
+        _coinTickerTween = null;
+        _coinGainPopupTween?.Kill();
+        _coinGainPopupTween = null;
+        _coinCounterPopTween?.Kill();
+        _coinCounterPopTween = null;
+        if (runCoinsLiveText != null)
+            runCoinsLiveText.rectTransform.localScale = Vector3.one;
+    }
+
+    private void EnsureCoinGainPopup()
+    {
+        if (runCoinsGainPopupText != null || runCoinsLiveText == null)
+            return;
+
+        var source = runCoinsLiveText as TextMeshProUGUI;
+        var parent = runCoinsLiveText.rectTransform.parent;
+        var go = new GameObject("Currency_GainPopup", typeof(RectTransform), typeof(CanvasRenderer));
+        var rt = go.GetComponent<RectTransform>();
+        rt.SetParent(parent != null ? parent : runCoinsLiveText.rectTransform, false);
+        go.layer = runCoinsLiveText.gameObject.layer;
+
+        var tmp = go.AddComponent<TextMeshProUGUI>();
+        if (source != null)
+        {
+            tmp.font = source.font;
+            tmp.fontSharedMaterial = source.fontSharedMaterial;
+            tmp.fontSize = source.fontSize * 0.85f;
+        }
+        else
+        {
+            tmp.fontSize = 16f;
+        }
+
+        tmp.alignment = TextAlignmentOptions.TopRight;
+
+        tmp.color = coinGainPopupColor;
+        tmp.raycastTarget = false;
+        tmp.enableWordWrapping = false;
+        tmp.overflowMode = TextOverflowModes.Overflow;
+        tmp.text = string.Empty;
+        tmp.alpha = 0f;
+        runCoinsGainPopupText = tmp;
+        RefreshCoinGainPopupPlacement();
+        go.SetActive(false);
+    }
+
+    private void RefreshCoinGainPopupPlacement()
+    {
+        if (runCoinsGainPopupText == null || runCoinsLiveText == null)
+            return;
+
+        var rt = runCoinsGainPopupText.rectTransform;
+        var coinRt = runCoinsLiveText.rectTransform;
+        rt.anchorMin = coinRt.anchorMin;
+        rt.anchorMax = coinRt.anchorMax;
+        rt.pivot = new Vector2(1f, 1f);
+        rt.sizeDelta = new Vector2(80f, 28f);
+
+        runCoinsLiveText.ForceMeshUpdate();
+        float textRightLocal = runCoinsLiveText.textBounds.max.x;
+        if (float.IsNaN(textRightLocal) || float.IsInfinity(textRightLocal))
+            textRightLocal = 0f;
+
+        rt.anchoredPosition = coinRt.anchoredPosition
+            + new Vector2(textRightLocal, 0f)
+            + coinGainPopupOffset;
+        rt.SetSiblingIndex(coinRt.GetSiblingIndex() + 1);
+    }
+
+    private void ShowCoinGainPopup(int amount)
+    {
+        if (amount <= 0 || runCoinsLiveText == null || !runCoinsLiveText.gameObject.activeInHierarchy)
+            return;
+
+        EnsureCoinGainPopup();
+        if (runCoinsGainPopupText == null)
+            return;
+
+        _coinGainPopupAmount += amount;
+        runCoinsGainPopupText.alignment = TextAlignmentOptions.TopRight;
+        runCoinsGainPopupText.gameObject.SetActive(true);
+        runCoinsGainPopupText.text = $"+{_coinGainPopupAmount}";
+        runCoinsGainPopupText.color = coinGainPopupColor;
+        runCoinsGainPopupText.alpha = 1f;
+        runCoinsGainPopupText.rectTransform.localScale = Vector3.one * 0.7f;
+        RefreshCoinGainPopupPlacement();
+
+        var popupGraphic = runCoinsGainPopupText as Graphic;
+
+        _coinGainPopupTween?.Kill();
+        _coinGainPopupTween = DOTween.Sequence().SetUpdate(true).SetTarget(runCoinsGainPopupText);
+        _coinGainPopupTween.Append(
+            runCoinsGainPopupText.rectTransform
+                .DOScale(1f, coinGainPopupPopDuration)
+                .SetEase(Ease.OutBack));
+        _coinGainPopupTween.AppendInterval(coinGainPopupHold);
+        if (popupGraphic != null)
+        {
+            _coinGainPopupTween.Append(
+                popupGraphic
+                    .DOFade(0f, coinGainPopupFade)
+                    .SetEase(Ease.InQuad));
+        }
+        else
+        {
+            _coinGainPopupTween.Append(
+                DOTween.ToAlpha(
+                        () => runCoinsGainPopupText.color,
+                        c => runCoinsGainPopupText.color = c,
+                        0f,
+                        coinGainPopupFade)
+                    .SetEase(Ease.InQuad));
+        }
+        _coinGainPopupTween.OnComplete(() =>
+        {
+            _coinGainPopupAmount = 0;
+            _coinGainPopupTween = null;
+            if (runCoinsGainPopupText != null)
+            {
+                runCoinsGainPopupText.text = string.Empty;
+                runCoinsGainPopupText.gameObject.SetActive(false);
+            }
+        });
+    }
+
+    private void HideCoinGainPopup()
+    {
+        _coinGainPopupTween?.Kill();
+        _coinGainPopupTween = null;
+        _coinGainPopupAmount = 0;
+        if (runCoinsGainPopupText == null)
+            return;
+
+        runCoinsGainPopupText.alpha = 0f;
+        runCoinsGainPopupText.text = string.Empty;
+        runCoinsGainPopupText.rectTransform.localScale = Vector3.one;
+        runCoinsGainPopupText.gameObject.SetActive(false);
+    }
+
+    private void PunchCoinCounter()
+    {
+        if (runCoinsLiveText == null)
+            return;
+
+        var rt = runCoinsLiveText.rectTransform;
+        _coinCounterPopTween?.Kill();
+        rt.localScale = Vector3.one;
+        float peak = Mathf.Max(1.01f, coinCounterPopScale);
+        _coinCounterPopTween = DOTween.Sequence()
+            .SetUpdate(true)
+            .SetTarget(rt)
+            .Append(rt.DOScale(Vector3.one * peak, coinCounterPopUp).SetEase(Ease.OutQuad))
+            .Append(rt.DOScale(Vector3.one, coinCounterPopDown).SetEase(Ease.InOutQuad));
+    }
+
+    private void BeginRunCompleteReveal()
+    {
+        StopRunCompleteReveal(restoreVisible: false);
+
+        var lines = CollectRunCompleteRevealTexts();
+        if (lines.Count == 0)
+            return;
+
+        _runCompleteLineRects.Clear();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var rt = lines[i].rectTransform;
+            DOTween.Kill(rt);
+            rt.localScale = Vector3.zero;
+            var cg = lines[i].GetComponent<CanvasGroup>();
+            if (cg != null)
+            {
+                DOTween.Kill(cg);
+                cg.alpha = 1f;
+            }
+            _runCompleteLineRects.Add(rt);
+        }
+
+        _runCompleteRevealRoutine = StartCoroutine(CoRevealRunCompleteLines());
+    }
+
+    private IEnumerator CoRevealRunCompleteLines()
+    {
+        float peak = Mathf.Max(1.01f, runEndLinePopScale);
+        for (int i = 0; i < _runCompleteLineRects.Count; i++)
+        {
+            var rt = _runCompleteLineRects[i];
+            if (rt == null)
+                continue;
+
+            DOTween.Sequence()
+                .SetUpdate(true)
+                .SetTarget(rt)
+                .Append(rt.DOScale(Vector3.one * peak, runEndLinePopUp).SetEase(Ease.OutBack))
+                .Append(rt.DOScale(Vector3.one, runEndLinePopDown).SetEase(Ease.InOutQuad));
+
+            if (runEndLineStagger > 0f && i < _runCompleteLineRects.Count - 1)
+                yield return new WaitForSecondsRealtime(runEndLineStagger);
+        }
+
+        _runCompleteRevealRoutine = null;
+    }
+
+    private void StopRunCompleteReveal(bool restoreVisible)
+    {
+        if (_runCompleteRevealRoutine != null)
+        {
+            StopCoroutine(_runCompleteRevealRoutine);
+            _runCompleteRevealRoutine = null;
+        }
+
+        for (int i = 0; i < _runCompleteLineRects.Count; i++)
+        {
+            var rt = _runCompleteLineRects[i];
+            if (rt == null)
+                continue;
+
+            DOTween.Kill(rt);
+            if (restoreVisible)
+                rt.localScale = Vector3.one;
+        }
+
+        if (restoreVisible)
+            _runCompleteLineRects.Clear();
+    }
+
+    private List<TMP_Text> CollectRunCompleteRevealTexts()
+    {
+        var lines = new List<TMP_Text>(8);
+        AddRunCompleteRevealText(lines, runCompleteTitle);
+        AddRunCompleteRevealText(lines, runDistanceText);
+        AddRunCompleteRevealText(lines, runDistanceCoinsText);
+        AddRunCompleteRevealText(lines, runPickupCoinsText);
+        AddRunCompleteRevealText(lines, runObstacleCoinsText);
+        AddRunCompleteRevealText(lines, runCoinsText);
+        AddRunCompleteRevealText(lines, runTotalCurrencyText);
+        AddRunCompleteRevealText(lines, runSprocketsGainedText);
+        AddRunCompleteRevealText(lines, runTotalSprocketsText);
+        AddRunCompleteRevealText(lines, runRestartHintText);
+        return lines;
+    }
+
+    private static void AddRunCompleteRevealText(List<TMP_Text> lines, TMP_Text text)
+    {
+        if (text == null || !text.gameObject.activeSelf)
+            return;
+        if (lines.Contains(text))
+            return;
+        lines.Add(text);
     }
 
 

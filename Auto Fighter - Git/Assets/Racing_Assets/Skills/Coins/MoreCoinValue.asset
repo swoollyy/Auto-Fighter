@@ -21,7 +21,7 @@ MonoBehaviour:
   mode: 0
   baseValue: 1
   perLevelAdd: 1
-  uiPosition: {x: 0, y: 300}
+  uiPosition: {x: -75, y: 300}
   revealedAtStart: 0
   revealOnFirstSprocket: 0
   usesSprockets: 0

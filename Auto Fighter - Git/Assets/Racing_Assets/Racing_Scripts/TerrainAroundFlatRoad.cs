@@ -421,7 +421,7 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
         get
         {
             TerrainDetailGrassPainter painter = GetComponent<TerrainDetailGrassPainter>();
-            return painter != null ? painter.RoadClearPaddingMeters : 1f;
+            return painter != null && painter.isActiveAndEnabled ? painter.RoadClearPaddingMeters : 1f;
         }
     }
 
@@ -485,6 +485,9 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
 
     public IEnumerator ApplyFromTrackAsync(ProceduralTrackGenerator gen)
     {
+        if (!isActiveAndEnabled)
+            yield break;
+
         if (!Application.isPlaying)
         {
             Debug.LogWarning("[TerrainAroundFlatRoad] Apply runs in Play Mode only (terrain data cloning / baseline).");

@@ -72,7 +72,7 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
     [Tooltip("How far ahead (from start) we pre-fill obstacles before the run begins.")]
     [SerializeField] private float initialPreSpawnDistance = 200f;
 
-    [Tooltip("Do not spawn any behind the player.")]
+    [Tooltip("Do not spawn any behind the player. Also used as a fallback; the void-wall death plane culls sooner once armed.")]
     [SerializeField] private float despawnBehindDistance = 10f;
 
     [Header("Randomization")]
@@ -80,9 +80,16 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
     [Tooltip("Chance to fill a spawn slot (0–1). X = at track start, Y = at track end.")]
     [SerializeField] private Vector2 spawnChanceByProgress = new Vector2(0.18f, 0.45f);
 
+    [Tooltip("Once a side shooter is allowed by its distance band, force one if the track has gone this far without one. Stops them losing every roll to trees and rocks.")]
+    [SerializeField, Min(40f)] private float sideShooterMaxGapMeters = 170f;
+
     [SerializeField, Range(0f, 1f)] private float lateralFraction = 0.6f;
     [SerializeField] private float edgeInnerMargin = 0.5f;
 
+    [Header("Tree Scale")]
+    [Tooltip("Uniform scale applied to spawned track trees relative to the tree prefab. 1 = prefab size.")]
+    [SerializeField, Min(0.05f)] private float treeSpawnScale = 0.7f;
+                 
     [Header("Spawn Stabilization")]
     [SerializeField] private bool stabilizeRigidbodiesOnSpawn = true;
     [SerializeField, Min(0f)] private float spawnKinematicDuration = 2.0f;
@@ -129,6 +136,7 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         spawnChanceByProgress = s.spawnChanceByProgress;
         lateralFraction = s.lateralFraction;
         edgeInnerMargin = s.edgeInnerMargin;
+        treeSpawnScale = s.treeSpawnScale;
 
         stabilizeRigidbodiesOnSpawn = s.stabilizeRigidbodiesOnSpawn;
         spawnKinematicDuration = s.spawnKinematicDuration;
@@ -163,6 +171,7 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
             spawnChanceByProgress = spawnChanceByProgress,
             lateralFraction = lateralFraction,
             edgeInnerMargin = edgeInnerMargin,
+            treeSpawnScale = treeSpawnScale,
             stabilizeRigidbodiesOnSpawn = stabilizeRigidbodiesOnSpawn,
             spawnKinematicDuration = spawnKinematicDuration,
             disableGravityWhileKinematic = disableGravityWhileKinematic,
@@ -190,6 +199,7 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
     private List<int> _toRemove = new();
     private readonly TrackSpawnQueuePendingState _queueState = new();
     private readonly TrackSpawnQueueLastSpawn _queueLastSpawn = new();
+    private float _lastSideShooterAlong = -10000f;
 
     private float GetEffectiveSpacing(float distAlongTrack)
     {
@@ -223,11 +233,11 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         if (_path.Count < 2 || playerTransform == null || !HasAnyValidObstacleType())
             return;
 
+        float playerDist = GetPlayerDistance();
+        DespawnBehindObstacles(playerDist);
+
         if (_queueState.IsControlled)
         {
-            float playerDist = GetPlayerDistance();
-            DespawnBehindObstacles(playerDist);
-
             _updateTimer += Time.deltaTime;
             if (_updateTimer >= updateInterval)
             {
@@ -247,7 +257,6 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
         _updateTimer += Time.deltaTime;
         if (_updateTimer < updateInterval) return;
-
         _updateTimer = 0f;
         StreamObstacles();
     }
@@ -316,19 +325,22 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
             TrySpawnObstacleAtDistance(slot, dist);
         }
 
-        // ---------------------------
-        // 2) Despawn behind player
-        // ---------------------------
-        DespawnBehindObstacles(playerDist);
+        // Behind-player / void-wall despawn runs every Update.
     }
 
     private void DespawnBehindObstacles(float playerDist)
     {
         _toRemove.Clear();
+        float despawnBefore = VoidWallWorldCull.DespawnBeforeAlong(playerDist, despawnBehindDistance);
         foreach (var kvp in _obstaclesBySlot)
         {
             float dist = kvp.Key * _slotStep;
-            if (dist < playerDist - despawnBehindDistance)
+            if (kvp.Value != null && VoidWallWorldCull.HasWorldPassedDeathPoint(kvp.Value.transform.position))
+            {
+                _toRemove.Add(kvp.Key);
+                continue;
+            }
+            if (dist < despawnBefore)
                 _toRemove.Add(kvp.Key);
         }
 
@@ -430,6 +442,12 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         float sampleDist = Mathf.Clamp(baseDist + jitter, 0f, _totalLength);
 
         ObstacleType chosenType = GetChosenTypeForDistance(sampleDist);
+        ObstacleType shooterType = FindEligibleSideShooter(sampleDist);
+        bool forceShooter = shooterType != null
+            && sampleDist - _lastSideShooterAlong >= sideShooterMaxGapMeters;
+        if (forceShooter)
+            chosenType = shooterType;
+
         GameObject chosenPrefab = chosenType != null ? chosenType.prefab : null;
         if (chosenPrefab == null)
             return;
@@ -471,16 +489,35 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
             finalLateral = (Random.value < 0.5f ? -1f : 1f) * clampedUsable;
 
         Vector3 xz = pos + right * finalLateral;
-        if (!SpawnUtils.TryRaycastDownFromHigh(xz, roadLayer, raycastStartHeight, raycastDownDistance, out RaycastHit hit))
-            return;
+        LayerMask groundMask = SpawnGroundMask();
+        if (!SpawnUtils.TryRaycastDownFromHigh(xz, groundMask, raycastStartHeight, raycastDownDistance, out RaycastHit hit))
+        {
+            // A forced roadside turret must not block the slot if the edge ray misses.
+            if (!forceShooter)
+                return;
+
+            chosenType = GetChosenTypeForDistance(sampleDist);
+            if (chosenType == null || chosenType == shooterType || chosenType.prefab == null)
+                return;
+            chosenPrefab = chosenType.prefab;
+            forceShooter = false;
+            isSideShooter = false;
+            finalLateral = Random.Range(-clampedUsable, clampedUsable);
+            xz = pos + right * finalLateral;
+            if (!SpawnUtils.TryRaycastDownFromHigh(xz, groundMask, raycastStartHeight, raycastDownDistance, out hit))
+                return;
+        }
 
         float typePadding = chosenType != null ? chosenType.extraGroundPadding : 0f;
         Quaternion rot = Quaternion.LookRotation(flatForward, Vector3.up);
+        if (ShouldRandomizeYaw(chosenType))
+            rot *= Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
         Transform parent = obstacleParent ? obstacleParent : transform;
         Vector3 spawnPos = hit.point + Vector3.up * typePadding;
 
         GameObject obstacle = Instantiate(chosenPrefab, spawnPos, rot, parent);
         obstacle.transform.position = spawnPos;
+        ApplyTreeSpawnScale(chosenType, obstacle, chosenPrefab);
         if (typePadding < 0f && !ManagesOwnPhysics(obstacle))
             SpawnUtils.LockEmbeddedInTerrain(obstacle);
         else
@@ -493,6 +530,7 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         var shooter = obstacle.GetComponentInChildren<TrackSideShooterObstacle>(true);
         if (shooter != null)
         {
+            _lastSideShooterAlong = sampleDist;
             if (trackGenerator != null)
                 shooter.SetGenerator(trackGenerator);
             if (playerTransform != null)
@@ -504,6 +542,36 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
         if (TrackSurfaceSpawnUtil.TryGetBoostAlongTrackSpan(chosenPrefab, sampleDist, out reservedStart, out reservedEnd))
             _surfaceReservationBySlot[slot] = TrackSurfaceSpawnRegistry.Register(reservedStart, reservedEnd);
+    }
+
+    private static bool ShouldRandomizeYaw(ObstacleType type)
+    {
+        if (type == null || string.IsNullOrEmpty(type.id))
+            return false;
+
+        string id = type.id.Trim();
+        return id.Equals("Rock", System.StringComparison.OrdinalIgnoreCase)
+            || id.Equals("Boulder", System.StringComparison.OrdinalIgnoreCase)
+            || id.Equals("Tree", System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ApplyTreeSpawnScale(ObstacleType type, GameObject obstacle, GameObject prefab)
+    {
+        if (obstacle == null || !IsTreeObstacle(type, obstacle))
+            return;
+
+        Vector3 baseScale = prefab != null ? prefab.transform.localScale : Vector3.one;
+        obstacle.transform.localScale = baseScale * Mathf.Max(0.05f, treeSpawnScale);
+    }
+
+    private static bool IsTreeObstacle(ObstacleType type, GameObject obstacle)
+    {
+        if (type != null && !string.IsNullOrEmpty(type.id)
+            && type.id.Trim().Equals("Tree", System.StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var racing = obstacle != null ? obstacle.GetComponentInChildren<RacingObstacle>(true) : null;
+        return racing != null && racing.Type == ObstacleTyping.Tree;
     }
 
     public void SetPlayerTransform(Transform player)
@@ -594,6 +662,34 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         }
 
         return t.baseWeight * factor;
+    }
+
+    private LayerMask SpawnGroundMask()
+    {
+        int mask = roadLayer.value | LayerMask.GetMask("Road", "RoadSurface");
+        return mask;
+    }
+
+    /// <summary>Side-shooter type whose distance band currently has weight, if one is configured.</summary>
+    private ObstacleType FindEligibleSideShooter(float distanceAlongTrack)
+    {
+        if (obstacleTypes == null || _totalLength <= 0f)
+            return null;
+
+        float norm = Mathf.Clamp01(distanceAlongTrack / _totalLength);
+        for (int i = 0; i < obstacleTypes.Count; i++)
+        {
+            ObstacleType t = obstacleTypes[i];
+            if (t == null || t.prefab == null)
+                continue;
+            if (t.prefab.GetComponentInChildren<TrackSideShooterObstacle>(true) == null)
+                continue;
+            if (GetWeightForType(t, norm) <= 0f)
+                continue;
+            return t;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -721,6 +817,10 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
             rb.isKinematic = true;
             if (disableGravityWhileKinematic) rb.useGravity = false;
 
+            var racing = obstacle.GetComponentInChildren<RacingObstacle>(true);
+            if (racing != null && racing.Type == ObstacleTyping.Tree)
+                continue;
+
             if (!SpawnUtils.CanSafelySimulateAgainstTerrain(obstacle))
                 continue;
 
@@ -752,6 +852,9 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
 
@@ -769,6 +872,7 @@ public class TrackObstacleSpawner : MonoBehaviour, ITrackSpawnQueueSource
         RebuildPath();
         ClearObstacles();
         SetupSlots();
+        _lastSideShooterAlong = -10000f;
 
         // 🔹 Pre-spawn a window ahead of the starting line so nothing pops in on countdown.
         PreSpawnInitialWindow();

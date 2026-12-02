@@ -17,10 +17,14 @@ MonoBehaviour:
   description: Increases spawn rate of fuel canisters by 1.5%
   maxLevel: 5
   baseCost: 20
-  costPerLevel: 5
+  costPerLevel: 20
   mode: 0
   baseValue: 0
-  perLevelAdd: 0.15
+  perLevelAdd: 0.015
   uiPosition: {x: 0, y: -225}
   revealedAtStart: 0
+  revealOnFirstSprocket: 0
+  usesSprockets: 0
+  baseSprocketCost: 5
+  sprocketCostPerLevel: 3
   progressiveUnlocks: []

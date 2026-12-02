@@ -181,6 +181,9 @@ public class IcePathSpawner : MonoBehaviour, ITrackSpawnQueueSource
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+            return;
+
         trackGenerator = generator;
         playerTransform = player;
 
@@ -387,8 +390,14 @@ public class IcePathSpawner : MonoBehaviour, ITrackSpawnQueueSource
                 ? storedEnd
                 : slot * Mathf.Max(1f, sectionSpacing);
 
-            // Keep the patch alive until the player is fully past its end + grace distance.
-            if (endDist < playerDist - despawnBehindDistance)
+            // Section roots sit at the world origin, and a long strip's start can be behind
+            // the void wall while the car is still on the far end. Keep the section until
+            // the player has driven off it. Only then may the wall or the behind-distance cull it.
+            if (playerDist <= endDist + 2f)
+                continue;
+
+            if (VoidWallWorldCull.HasPassedDeathPoint(endDist) ||
+                VoidWallWorldCull.ShouldDespawnAlong(endDist, playerDist, despawnBehindDistance))
                 _toRemove.Add(slot);
         }
 
@@ -396,7 +405,7 @@ public class IcePathSpawner : MonoBehaviour, ITrackSpawnQueueSource
         {
             int slot = _toRemove[i];
             if (_sectionsBySlot.TryGetValue(slot, out var obj) && obj != null)
-                Destroy(obj);
+                DestroyIceSection(obj);
 
             if (_surfaceReservationBySlot.TryGetValue(slot, out int reservationId))
             {
@@ -607,7 +616,9 @@ public class IcePathSpawner : MonoBehaviour, ITrackSpawnQueueSource
         m.uv = uvs;
         m.triangles = tris;
         m.RecalculateBounds();
+        OwnRuntimeMesh(m);
 
+        ReleaseRuntimeMesh(mf.sharedMesh);
         mf.sharedMesh = m;
 
         EnsureIceComponents(owner);
@@ -713,7 +724,7 @@ public class IcePathSpawner : MonoBehaviour, ITrackSpawnQueueSource
             TrackSurfaceSpawnRegistry.Unregister(kvp.Value);
 
         foreach (var o in _sectionsBySlot.Values)
-            if (o) Destroy(o);
+            if (o) DestroyIceSection(o);
 
         _sectionsBySlot.Clear();
         _surfaceReservationBySlot.Clear();
@@ -722,6 +733,44 @@ public class IcePathSpawner : MonoBehaviour, ITrackSpawnQueueSource
     }
 
     public void SetPlayerTransform(Transform player) => playerTransform = player;
+
+    private static void DestroyIceSection(GameObject go)
+    {
+        if (go == null) return;
+        MeshFilter[] filters = go.GetComponentsInChildren<MeshFilter>(true);
+        for (int i = 0; i < filters.Length; i++)
+        {
+            MeshFilter mf = filters[i];
+            if (mf == null) continue;
+            Mesh mesh = mf.sharedMesh;
+            mf.sharedMesh = null;
+            ReleaseRuntimeMesh(mesh);
+        }
+        Destroy(go);
+    }
+
+    // Same rule as the track generator: only meshes we created here. Prefab and built-in
+    // meshes can carry DontSave and must not be destroyed.
+    private static readonly HashSet<int> _ownedRuntimeMeshIds = new HashSet<int>();
+
+    private static void OwnRuntimeMesh(Mesh mesh)
+    {
+        if (mesh == null) return;
+        mesh.hideFlags = HideFlags.DontSave;
+        _ownedRuntimeMeshIds.Add(mesh.GetInstanceID());
+    }
+
+    private static void ReleaseRuntimeMesh(Mesh mesh)
+    {
+        if (mesh == null || !_ownedRuntimeMeshIds.Remove(mesh.GetInstanceID()))
+            return;
+
+#if UNITY_EDITOR
+        DestroyImmediate(mesh);
+#else
+        Destroy(mesh);
+#endif
+    }
 
     private static T CopyComponent<T>(T source, GameObject destination) where T : Component
     {

@@ -32,8 +32,8 @@ public class CarDriftConfig : MonoBehaviour
     [SerializeField, Range(0.05f, 1f)] private float driftAccelMultiplier = 0.45f;
     [Tooltip("While drifting and on throttle, max speed as a fraction of the normal speed cap. Already-faster slides are not yanked down.")]
     [SerializeField, Range(0.05f, 1f)] private float driftAccelSpeedCapMultiplier = 1f;
-    [Tooltip("While drifting, brake strength as a fraction of normal grounded braking. Low enough to keep the slide, strong enough to bleed speed for tighter turns.")]
-    [SerializeField, Range(0.05f, 0.85f)] private float driftBrakeDecelMultiplier = 0.3f;
+    [Tooltip("While drifting, brake strength as a fraction of normal grounded braking. Above 1 brakes harder than a normal stop.")]
+    [SerializeField, Range(0.05f, 2.5f)] private float driftBrakeDecelMultiplier = 1.36f;
     [Tooltip("Optional extra speed bled per second while braking in a drift, on top of the multiplier.")]
     [SerializeField] private float driftBrakeDecayPerSecond = 0f;
 
@@ -52,6 +52,8 @@ public class CarDriftConfig : MonoBehaviour
     [SerializeField] private float steerFlipRebuildDelay = 0.1f;
     [SerializeField] private bool allowDriftGlideWithoutSteer = true;
     [SerializeField] private float driftGlideDecayPerSecond = 0.15f;
+    [Tooltip("While drifting or gliding with the stick released, how fast velocity swings toward the nose (per second). Higher pulls you into the direction the car is facing instead of keeping the old slide.")]
+    [SerializeField, Min(0f)] private float driftCoastFacingAlignPerSecond = 4.5f;
     [Tooltip("After landing while still holding a mid-air drift, how long to ease into full ground-drift feel (steer, side force, camera). 0 = snap.")]
     [SerializeField, Min(0f)] private float driftLandingFeelBlendSeconds = 0.38f;
 
@@ -114,6 +116,7 @@ public class CarDriftConfig : MonoBehaviour
     public float SteerFlipRebuildDelay => steerFlipRebuildDelay;
     public bool AllowDriftGlideWithoutSteer => allowDriftGlideWithoutSteer;
     public float DriftGlideDecayPerSecond => driftGlideDecayPerSecond;
+    public float DriftCoastFacingAlignPerSecond => driftCoastFacingAlignPerSecond;
     public float DriftLandingFeelBlendSeconds => driftLandingFeelBlendSeconds;
     public float CloseCallBoostBaseDuration => closeCallBoostBaseDuration;
     public float CloseCallBoostForce => closeCallBoostForce;

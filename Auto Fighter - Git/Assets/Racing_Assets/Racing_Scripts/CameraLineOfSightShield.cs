@@ -52,7 +52,7 @@ public class CameraLineOfSightShield : MonoBehaviour
     [SerializeField, Min(8)] private int maxHits = 48;
 
     [Header("Debug")]
-    [SerializeField] private bool drawDebugRays = true;
+    [SerializeField] private bool drawDebugRays = false;
 
     private Camera _camera;
     private CameraFollow _cameraFollow;

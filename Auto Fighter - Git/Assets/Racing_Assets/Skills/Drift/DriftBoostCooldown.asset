@@ -17,7 +17,7 @@ MonoBehaviour:
   description: Decreases cooldown of drift boost!
   maxLevel: 5
   baseCost: 10
-  costPerLevel: 2
+  costPerLevel: 10
   mode: 0
   baseValue: 0
   perLevelAdd: 0.1

@@ -89,7 +89,7 @@ public class TrackEnvironmentSpawner : MonoBehaviour
     [SerializeField] private float maxSpawnDistanceAhead = 400f;
     [Tooltip("How far behind the player we still fill empty roadside slots. Does not despawn anything.")]
     [SerializeField] private float maxSpawnDistanceBehind = 90f;
-    [Tooltip("Only recycle props this far behind the player. Never despawn anything still ahead or in view.")]
+    [Tooltip("Fallback recycle distance behind the player when the void wall is not armed. Once armed, props recycle as they pass the wall's death plane even if they are still in camera view.")]
     [SerializeField] private float despawnBehindDistance = 50f;
     [Tooltip("Max new instances created in one Update tick. Keeps streaming off the hitch list.")]
     [SerializeField, Min(1)] private int maxSpawnsPerUpdate = 20;
@@ -180,23 +180,44 @@ public class TrackEnvironmentSpawner : MonoBehaviour
     private float _updateTimer;
     private int _lastClosestIdx = 0;
     private TrackDistanceMeter _distanceMeter;
+    private Camera _cachedCam;
+    private readonly Plane[] _frustumPlanes = new Plane[6];
     private int _streamCursorSlot;
     private readonly List<int> _recycleScratch = new(128);
 
     private int LateralsPerSlot => Mathf.Max(2, lateralsPerSide * 2);
 
+    private void OnDisable()
+    {
+        if (Application.isPlaying)
+            DespawnAllForDisabled();
+    }
+
+    /// <summary>Clears live props when this component is disabled so track gen cannot leave them behind.</summary>
+    public void DespawnAllForDisabled()
+    {
+        ClearAll();
+        _totalLength = 0f;
+        _streamCursorSlot = 0;
+    }
+
     private void Update()
     {
-        if (spawnMode != EnvSpawnMode.StreamAroundPlayer) return;
-        if (!streamSpawnDuringRun) return;
+        if (!isActiveAndEnabled) return;
         if (trackGenerator == null || playerTransform == null) return;
         if (_totalLength <= 0f) return;
+
+        RecyclePassedDeathPlane(includeWorldPosition: false);
 
         _updateTimer -= Time.deltaTime;
         if (_updateTimer > 0f) return;
         _updateTimer = updateInterval;
 
-        StreamWindow(GetPlayerDistanceAlongTrack(), maxSpawnsPerUpdate);
+        float playerDist = GetPlayerDistanceAlongTrack();
+        if (spawnMode == EnvSpawnMode.StreamAroundPlayer && streamSpawnDuringRun)
+            StreamWindow(playerDist, maxSpawnsPerUpdate);
+        else
+            RecyclePassedBehind(playerDist);
     }
 
     public void InitializeForRun(ProceduralTrackGenerator generator, Transform player)
@@ -224,11 +245,24 @@ public class TrackEnvironmentSpawner : MonoBehaviour
         float preload = Mathf.Min(_totalLength, Mathf.Max(40f, preloadAheadMeters));
         int budget = Mathf.Max(1, preloadSpawnsPerFrame);
         while (StreamWindow(0f, budget, preload) > 0)
+        {
+            if (!isActiveAndEnabled)
+            {
+                DespawnAllForDisabled();
+                yield break;
+            }
             yield return null;
+        }
     }
 
     private bool BeginInitialize(ProceduralTrackGenerator generator, Transform player)
     {
+        if (!isActiveAndEnabled)
+        {
+            DespawnAllForDisabled();
+            return false;
+        }
+
         trackGenerator = generator;
         playerTransform = player;
 
@@ -239,6 +273,10 @@ public class TrackEnvironmentSpawner : MonoBehaviour
         }
 
         _runSeed = unchecked(trackGenerator.GetInstanceID() * 1103515245 + 12345);
+        if (_distanceMeter == null)
+            _distanceMeter = FindObjectOfType<TrackDistanceMeter>();
+        if (_cachedCam == null)
+            _cachedCam = Camera.main;
         EnsurePoolRoot();
         RebuildPath();
         ClearAll();
@@ -311,6 +349,8 @@ public class TrackEnvironmentSpawner : MonoBehaviour
 
         float ahead = aheadOverride >= 0f ? aheadOverride : maxSpawnDistanceAhead;
         float windowMin = Mathf.Clamp(centerDist - maxSpawnDistanceBehind, 0f, _totalLength);
+        if (VoidWallWorldCull.TryGetDeathAlong(out float deathAlong))
+            windowMin = Mathf.Max(windowMin, deathAlong);
         float windowMax = Mathf.Clamp(centerDist + ahead, 0f, _totalLength);
 
         int slotMin = Mathf.Clamp(Mathf.FloorToInt(windowMin / spacing), 0, _maxSlotIndex);
@@ -353,19 +393,51 @@ public class TrackEnvironmentSpawner : MonoBehaviour
         return Mathf.Max(maxActive, windowSlots * LateralsPerSlot);
     }
 
+    private void RecyclePassedDeathPlane(bool includeWorldPosition)
+    {
+        if (_spawnedByKey.Count == 0)
+            return;
+        if (!VoidWallWorldCull.TryGetDeathAlong(out float deathAlong))
+            return;
+
+        _recycleScratch.Clear();
+        foreach (var kv in _spawnedByKey)
+        {
+            UnpackKey(kv.Key, out int slot, out _);
+            float slotAlong = slot * spacing;
+            if (slotAlong < deathAlong)
+            {
+                _recycleScratch.Add(kv.Key);
+                continue;
+            }
+
+            if (includeWorldPosition &&
+                kv.Value != null &&
+                VoidWallWorldCull.HasWorldPassedDeathPoint(kv.Value.transform.position))
+                _recycleScratch.Add(kv.Key);
+        }
+
+        for (int i = 0; i < _recycleScratch.Count; i++)
+            RecycleKey(_recycleScratch[i]);
+    }
+
     private void RecyclePassedBehind(float playerDist)
     {
+        RecyclePassedDeathPlane(includeWorldPosition: true);
         if (_spawnedByKey.Count == 0)
             return;
 
         float despawnBefore = playerDist - Mathf.Max(0f, despawnBehindDistance);
-        Camera cam = Camera.main;
-        Plane[] frustum = null;
+        if (_cachedCam == null)
+            _cachedCam = Camera.main;
+        Camera cam = _cachedCam;
+        bool hasFrustum = false;
         if (cam != null)
         {
             float camDist = EstimateDistanceByClosestPoint(cam.transform.position);
             despawnBefore = Mathf.Min(playerDist, camDist) - Mathf.Max(0f, despawnBehindDistance);
-            frustum = GeometryUtility.CalculateFrustumPlanes(cam);
+            GeometryUtility.CalculateFrustumPlanes(cam, _frustumPlanes);
+            hasFrustum = true;
         }
 
         _recycleScratch.Clear();
@@ -377,7 +449,7 @@ public class TrackEnvironmentSpawner : MonoBehaviour
                 continue;
             if (dist >= despawnBefore)
                 continue;
-            if (frustum != null && SpawnUtils.IsInCameraFrustum(kv.Value, frustum))
+            if (hasFrustum && SpawnUtils.IsInCameraFrustum(kv.Value, _frustumPlanes))
                 continue;
 
             _recycleScratch.Add(kv.Key);
@@ -951,6 +1023,12 @@ public class TrackEnvironmentSpawner : MonoBehaviour
     /// </summary>
     public bool TryClaimInstance(GameObject instance)
     {
+        return TryClaimInstance(instance, out _);
+    }
+
+    public bool TryClaimInstance(GameObject instance, out GameObject claimedRoot)
+    {
+        claimedRoot = null;
         if (instance == null)
             return false;
 
@@ -984,7 +1062,65 @@ public class TrackEnvironmentSpawner : MonoBehaviour
         _prefabByKey.Remove(foundKey);
         UnregisterOccupied(foundKey);
         instance.transform.SetParent(null, true);
+        claimedRoot = instance;
         return true;
+    }
+
+    /// <summary>Nearest live rock prop within planar radius. Trees are ignored.</summary>
+    public bool TryFindNearestRock(Vector3 origin, float radius, out Transform rock, out float distance)
+    {
+        rock = null;
+        distance = float.MaxValue;
+        float maxSqr = Mathf.Max(0.5f, radius) * Mathf.Max(0.5f, radius);
+
+        foreach (var kv in _spawnedByKey)
+        {
+            GameObject go = kv.Value;
+            if (go == null || !go.activeInHierarchy)
+                continue;
+            if (!IsSpawnedRock(kv.Key, go))
+                continue;
+
+            Vector3 to = go.transform.position - origin;
+            to.y = 0f;
+            float sqr = to.sqrMagnitude;
+            if (sqr > maxSqr || sqr >= distance)
+                continue;
+
+            distance = sqr;
+            rock = go.transform;
+        }
+
+        if (rock == null)
+            return false;
+
+        distance = Mathf.Sqrt(distance);
+        return true;
+    }
+
+    private bool IsSpawnedRock(int key, GameObject instance)
+    {
+        if (_prefabByKey.TryGetValue(key, out GameObject prefab) && prefab != null)
+        {
+            if (NameLooksLikeTree(prefab.name))
+                return false;
+            if (NameLooksLikeRock(prefab.name))
+                return true;
+        }
+
+        return instance != null && NameLooksLikeRock(instance.name) && !NameLooksLikeTree(instance.name);
+    }
+
+    private static bool NameLooksLikeRock(string n)
+    {
+        return !string.IsNullOrEmpty(n) &&
+               n.IndexOf("rock", System.StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool NameLooksLikeTree(string n)
+    {
+        return !string.IsNullOrEmpty(n) &&
+               n.IndexOf("tree", System.StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     private void RecycleKey(int key)
