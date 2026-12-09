@@ -73,6 +73,11 @@ namespace AutoFighter.Core
             if (gm.ProgressState == global::GameManager_Racing.GameProgressState.LoadingRun)
                 return false;
 
+            // Choice prompts need this cursor (including mid-run) so the stick can point at a response.
+            var dialogue = DialogueManager.Instance;
+            if (dialogue != null && dialogue.IsAwaitingPlayerChoice)
+                return false;
+
             // Only during the driving loop should RacingInputReader own cursor hide/show.
             // Dialogue, skill tree, pause, etc. stay under CoreVirtualCursor.
             return gm.ProgressState == global::GameManager_Racing.GameProgressState.InRun;
@@ -446,9 +451,6 @@ namespace AutoFighter.Core
 
         private void ClickUnderCursor()
         {
-            if (GameplayUIInputGuard.IsDialogueBlockingGameplayUi)
-                return;
-
             var pointer = new PointerEventData(_eventSystem)
             {
                 position = _screenPos,
@@ -462,6 +464,7 @@ namespace AutoFighter.Core
 
             GameObject target = FindFirstClickable(_raycastResults);
             if (target == null) return;
+            if (IsDialoguePointerBlocked(target)) return;
 
             if (lockEventSystemSelectionToClickedObject)
                 _eventSystem.SetSelectedGameObject(target);
@@ -490,10 +493,6 @@ namespace AutoFighter.Core
 
         private void BeginPointerPress()
         {
-            // Dialogue owns advance input; don't synthesize UI clicks under the virtual cursor.
-            if (GameplayUIInputGuard.IsDialogueBlockingGameplayUi)
-                return;
-
             _activePointerData = new PointerEventData(_eventSystem)
             {
                 position = _screenPos,
@@ -510,9 +509,10 @@ namespace AutoFighter.Core
             }
 
             _pressedTarget = FindFirstClickable(_raycastResults);
-            if (_pressedTarget == null)
+            if (_pressedTarget == null || IsDialoguePointerBlocked(_pressedTarget))
             {
                 _activePointerData = null;
+                _pressedTarget = null;
                 return;
             }
 
@@ -657,6 +657,23 @@ namespace AutoFighter.Core
             }
 
             return controllerClickCooldownSeconds;
+        }
+
+        /// <summary>
+        /// Normal dialogue swallows virtual-cursor clicks so they only advance the line.
+        /// A choice prompt is the exception: clicks land on the response rows.
+        /// </summary>
+        private static bool IsDialoguePointerBlocked(GameObject target)
+        {
+            if (!GameplayUIInputGuard.IsDialogueBlockingGameplayUi)
+                return false;
+
+            var dialogue = DialogueManager.Instance;
+            if (dialogue != null && dialogue.IsAwaitingPlayerChoice &&
+                target != null && target.GetComponentInParent<DialogueChoiceRow>() != null)
+                return false;
+
+            return true;
         }
 
         private static GameObject FindFirstClickable(List<RaycastResult> results)
@@ -913,9 +930,15 @@ namespace AutoFighter.Core
             if (gm.ProgressState == global::GameManager_Racing.GameProgressState.LoadingRun)
                 return false;
 
-            // Hide cursor during active driving only.
+            // Hide cursor during active driving, except while a dialogue choice needs the pointer.
+            if (gm.ProgressState == global::GameManager_Racing.GameProgressState.InRun)
+            {
+                var dialogue = DialogueManager.Instance;
+                return dialogue != null && dialogue.IsAwaitingPlayerChoice;
+            }
+
             // Dialogue keeps the cursor so position carries into skill tree / menus.
-            return gm.ProgressState != global::GameManager_Racing.GameProgressState.InRun;
+            return true;
         }
     }
 }

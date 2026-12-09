@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using TMPro;
@@ -12,7 +13,7 @@ using UnityEngine.UI;
 /// </summary>
 [RequireComponent(typeof(CanvasGroup))]
 [DefaultExecutionOrder(300)] // After TMP link effects (0, 50) so we mask unrevealed chars last
-public class DialogueUI : MonoBehaviour
+public partial class DialogueUI : MonoBehaviour
 {
     [Header("Text")]
     [SerializeField] private TMP_Text speakerText;
@@ -199,6 +200,7 @@ public class DialogueUI : MonoBehaviour
             SetScreenDimVisible(false);
         // Hint stays hidden until the current line finishes typewriter reveal.
         HideAdvanceHint();
+        HideChoices();
     }
 
     /// <summary>Hide the dialogue panel.</summary>
@@ -218,6 +220,7 @@ public class DialogueUI : MonoBehaviour
         gooSlimePanel1?.ResetBlobColorState();
         gooSlimePanel2?.ResetBlobColorState();
         HideAdvanceHint();
+        HideChoices();
         if (panelRoot != null)
             panelRoot.SetActive(false);
         if (canvasGroup != null)
@@ -248,6 +251,7 @@ public class DialogueUI : MonoBehaviour
         Color? blob2FillColor,
         Color? blob2RimColor)
     {
+        HideChoices();
         StopBlobColorLeadIn();
         if (_typewriterRoutine != null)
         {
@@ -518,6 +522,7 @@ public class DialogueUI : MonoBehaviour
 
     private void LateUpdate()
     {
+        TrackChoiceRect();
         if (panelRoot != null && panelRoot.activeInHierarchy && GooIrisScreenTransition.ShouldCoverDialogue())
             ApplyHostSortForIris();
 

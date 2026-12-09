@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -28,8 +29,19 @@ public class DialogueManager : MonoBehaviour
     [Tooltip("Default time scale when no dialogue is playing (restored when sequence ends).")]
     [SerializeField] private float normalTimeScale = 1f;
 
+    private struct DialogueFrame
+    {
+        public DialogueLineData[] lines;
+        public int index;
+    }
+
     private DialogueSequenceSO _currentSequence;
     private int _currentLineIndex;
+    private readonly List<DialogueFrame> _frames = new List<DialogueFrame>(4);
+    private readonly List<int> _choiceIndexMap = new List<int>(DialogueChoiceOption.MaxCount);
+    private readonly List<string> _choiceLabels = new List<string>(DialogueChoiceOption.MaxCount);
+    private bool _awaitingPlayerChoice;
+    private bool _advanceRequested;
     private bool _pausedBySequence;
     private Coroutine _playRoutine;
     private bool _isPlaying;
@@ -42,6 +54,12 @@ public class DialogueManager : MonoBehaviour
 
     /// <summary>True while a sequence is being played.</summary>
     public bool IsPlaying => _isPlaying;
+
+    /// <summary>True while the current line is waiting for the player to pick a response.</summary>
+    public bool IsAwaitingPlayerChoice => _awaitingPlayerChoice;
+
+    /// <summary>Key that advances a normal line. Choice prompts also confirm the highlighted response with this key.</summary>
+    public KeyCode AdvanceKey => advanceKey;
 
     public static bool BlocksDrivingInput
     {
@@ -127,9 +145,13 @@ public class DialogueManager : MonoBehaviour
         if (Time.frameCount == _suppressAdvanceFrame)
             return;
 
+        // Choice rows own click / south / space while a response list is up.
+        if (_awaitingPlayerChoice || (dialogueUI != null && dialogueUI.IsShowingChoices))
+            return;
+
         DialogueLineData line = GetCurrentLine();
-        if (line.autoAdvance)
-            return; // advance is handled by coroutine
+        if (line == null || line.autoAdvance || line.promptPlayerChoice)
+            return; // auto-advance and choices are handled by the coroutine
         if (dialogueUI != null && !dialogueUI.CanAcceptAdvanceInput)
             return;
 
@@ -171,6 +193,10 @@ public class DialogueManager : MonoBehaviour
 
         _currentSequence = sequence;
         _currentLineIndex = 0;
+        _frames.Clear();
+        _frames.Add(new DialogueFrame { lines = sequence.lines, index = 0 });
+        _awaitingPlayerChoice = false;
+        _advanceRequested = false;
         _isPlaying = true;
         _hidGameCanvasForCurrentSequence = false;
 
@@ -220,17 +246,41 @@ public class DialogueManager : MonoBehaviour
 
     private IEnumerator PlaySequenceRoutine()
     {
-        while (_currentLineIndex < _currentSequence.LineCount)
+        while (_isPlaying && _frames.Count > 0)
         {
-            DialogueLineData line = GetCurrentLine();
+            DialogueFrame frame = _frames[_frames.Count - 1];
+            if (frame.lines == null || frame.index >= frame.lines.Length)
+            {
+                _frames.RemoveAt(_frames.Count - 1);
+                continue;
+            }
+
+            DialogueLineData line = frame.lines[frame.index];
+            if (line == null)
+            {
+                StepTopFrame();
+                continue;
+            }
+
             if (line.delayBeforeShow > 0f)
             {
                 float t = 0f;
                 while (t < line.delayBeforeShow)
                 {
+                    if (!_isPlaying) yield break;
                     t += Time.unscaledDeltaTime;
                     yield return null;
                 }
+            }
+
+            if (!_isPlaying) yield break;
+
+            if (line.promptPlayerChoice)
+            {
+                IEnumerator choice = PlayChoiceLine(line);
+                while (_isPlaying && choice.MoveNext())
+                    yield return choice.Current;
+                continue;
             }
 
             string resolvedSpeaker = NarrativeTokens.Resolve(line.speakerName);
@@ -245,8 +295,7 @@ public class DialogueManager : MonoBehaviour
                 blob.blob2FillColor,
                 blob.blob2RimColor);
 
-            try { OnLinePresented?.Invoke(_currentSequence, _currentLineIndex); }
-            catch { /* ignore listener errors */ }
+            NotePresentedLine();
 
             if (line.autoAdvance)
             {
@@ -254,44 +303,169 @@ public class DialogueManager : MonoBehaviour
                 float t = 0f;
                 while (t < wait)
                 {
+                    if (!_isPlaying) yield break;
                     t += Time.unscaledDeltaTime;
                     yield return null;
                 }
-                Advance();
+                if (!_isPlaying) yield break;
+                StepTopFrame();
             }
             else
             {
-                int lineWeAreOn = _currentLineIndex;
+                _advanceRequested = false;
                 yield return null;
-                while (_isPlaying && _currentLineIndex == lineWeAreOn)
+                while (_isPlaying && !_advanceRequested)
                     yield return null;
+                if (!_isPlaying) yield break;
+                _advanceRequested = false;
+                StepTopFrame();
             }
         }
 
-        EndSequence();
+        if (_isPlaying)
+            EndSequence();
+    }
+
+    private IEnumerator PlayChoiceLine(DialogueLineData line)
+    {
+        CollectPlayableChoices(line, _choiceIndexMap, _choiceLabels);
+        if (_choiceLabels.Count == 0)
+        {
+            Debug.LogWarning(
+                $"[DialogueManager] '{_currentSequence.name}' has a player choice with no option text. Skipping it.");
+            StepTopFrame();
+            yield break;
+        }
+
+        _advanceRequested = false;
+        _awaitingPlayerChoice = true;
+
+        if (dialogueUI == null)
+        {
+            _awaitingPlayerChoice = false;
+            StepTopFrame();
+            yield break;
+        }
+
+        int pickedSlot = -1;
+        int[] choiceMap = _choiceIndexMap.ToArray();
+        DialogueBlobColorSet blob = _currentSequence.GetBlobColors(line.speakerTag);
+        dialogueUI.SetChoicePrompt(
+            blob.blob1FillColor,
+            blob.blob1RimColor,
+            blob.blob2FillColor,
+            blob.blob2RimColor,
+            _choiceLabels.ToArray(),
+            slot => pickedSlot = slot);
+
+        NotePresentedLine();
+
+        while (_isPlaying && pickedSlot < 0)
+            yield return null;
+
+        _awaitingPlayerChoice = false;
+        _advanceRequested = false;
+        if (!_isPlaying) yield break;
+
+        int choiceIndex = choiceMap[Mathf.Clamp(pickedSlot, 0, choiceMap.Length - 1)];
+        TakeChoice(line, choiceIndex);
+    }
+
+    private static void CollectPlayableChoices(DialogueLineData line, List<int> indexMap, List<string> labels)
+    {
+        indexMap.Clear();
+        labels.Clear();
+        if (line == null || line.choices == null) return;
+
+        int count = Mathf.Min(DialogueChoiceOption.MaxCount, line.choices.Length);
+        for (int i = 0; i < count; i++)
+        {
+            DialogueChoiceOption choice = line.choices[i];
+            if (choice == null || string.IsNullOrWhiteSpace(choice.optionText))
+                continue;
+            indexMap.Add(i);
+            labels.Add(NarrativeTokens.Resolve(choice.optionText));
+        }
+    }
+
+    private void TakeChoice(DialogueLineData line, int choiceIndex)
+    {
+        if (line.choices == null || choiceIndex < 0 || choiceIndex >= line.choices.Length)
+        {
+            StepTopFrame();
+            return;
+        }
+
+        DialogueChoiceOption choice = line.choices[choiceIndex];
+        if (choice == null)
+        {
+            StepTopFrame();
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(choice.setStoryFlagOnPick))
+            NarrativeDirector.SetStoryFlag(choice.setStoryFlagOnPick);
+
+        DialogueLineData[] follow = choice.followUpLines;
+        bool hasFollow = follow != null && follow.Length > 0;
+
+        if (choice.endConversationAfter)
+        {
+            _frames.Clear();
+            if (hasFollow)
+                _frames.Add(new DialogueFrame { lines = follow, index = 0 });
+            return;
+        }
+
+        StepTopFrame();
+        if (hasFollow)
+            _frames.Add(new DialogueFrame { lines = follow, index = 0 });
+    }
+
+    private void StepTopFrame()
+    {
+        if (_frames.Count == 0) return;
+        int top = _frames.Count - 1;
+        DialogueFrame frame = _frames[top];
+        frame.index++;
+        _frames[top] = frame;
+    }
+
+    private void NotePresentedLine()
+    {
+        if (_frames.Count == 1)
+            _currentLineIndex = _frames[0].index;
+
+        try { OnLinePresented?.Invoke(_currentSequence, _currentLineIndex); }
+        catch { /* ignore listener errors */ }
     }
 
     private DialogueLineData GetCurrentLine()
     {
-        if (_currentSequence == null || _currentLineIndex < 0 || _currentLineIndex >= _currentSequence.lines.Length)
-            return default;
-        return _currentSequence.lines[_currentLineIndex];
+        if (_frames.Count == 0) return null;
+        DialogueFrame frame = _frames[_frames.Count - 1];
+        if (frame.lines == null || frame.index < 0 || frame.index >= frame.lines.Length)
+            return null;
+        return frame.lines[frame.index];
     }
 
-    /// <summary>Advance to the next line or end the sequence.</summary>
+    /// <summary>Advance to the next line. Ignored while a player choice is on screen.</summary>
     public void Advance()
     {
-        if (!_isPlaying || _currentSequence == null)
+        if (!_isPlaying || _currentSequence == null || _awaitingPlayerChoice)
+            return;
+        if (dialogueUI != null && dialogueUI.IsShowingChoices)
             return;
 
-        _currentLineIndex++;
-        if (_currentLineIndex >= _currentSequence.LineCount)
-            EndSequence();
+        _advanceRequested = true;
     }
 
     private void EndSequence()
     {
         _isPlaying = false;
+        _awaitingPlayerChoice = false;
+        _advanceRequested = false;
+        _frames.Clear();
         if (_playRoutine != null)
         {
             StopCoroutine(_playRoutine);
@@ -382,6 +556,9 @@ public class DialogueManager : MonoBehaviour
         if (_currentSequence != null && _currentSequence.pauseGameWhilePlaying)
             ReleaseSequencePause();
         _isPlaying = false;
+        _awaitingPlayerChoice = false;
+        _advanceRequested = false;
+        _frames.Clear();
         _currentSequence = null;
         _currentLineIndex = 0;
         if (_playRoutine != null)

@@ -11,7 +11,7 @@ public class DialogueSequenceSO : ScriptableObject
     [Tooltip("Inspector color picker for authoring narrative colors. Copy as hex and use in <color=#RRGGBB> tags.")]
     public Color authoringColorReference = Color.white;
 
-    [Tooltip("Dialogue lines in order. Played one by one; player (or auto) advances.")]
+    [Tooltip("Dialogue lines in order. Played one by one; player (or auto) advances. Check Prompt Player Choice on a line to branch: each option has its own follow-up lines, then playback returns here unless that option ends the conversation.")]
     public DialogueLineData[] lines = new DialogueLineData[0];
 
     [Header("Optional: After sequence ends")]
