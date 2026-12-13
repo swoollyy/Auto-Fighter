@@ -26,6 +26,8 @@ public class CameraFollow : MonoBehaviour
     [SerializeField, Range(0f, 2f)] private float voidWallCloseDrop = 1f;
     [Tooltip("Seconds to ease in when the wall arrives, and back out when it leaves. Higher is smoother.")]
     [SerializeField, Min(0.35f)] private float voidWallPoseSmooth =  .9f;
+    [Tooltip("Extra meters of clearance used only for iris arming, so goo starts before the chase cam zooms in.")]
+    [SerializeField, Min(0f)] private float voidWallIrisLeadMeters = 7f;
 
     [Header("FOV")]
     [Tooltip("Camera used for FOV changes. If null, auto-grab Camera.main at runtime.")]
@@ -43,10 +45,8 @@ public class CameraFollow : MonoBehaviour
     [SerializeField] private float mapPeekRampOut = 0.18f;      // seconds
 
     [Header("Look Behind (Hold R3 / C)")]
-    [Tooltip("Seconds to swing the chase camera 180° while R3 / C is held or released.")]
-    [SerializeField, Min(0.05f)] private float lookBehindBlendSeconds = 0.14f;
-    [Tooltip("Extra heading catch-up while flipping into / out of look-behind.")]
-    [SerializeField, Min(1f)] private float lookBehindFlipLagMul = 3.5f;
+    [Tooltip("Instant 180° flip of the current chase view while R3 / C is held.")]
+    [SerializeField] private bool lookBehindInstant = true;
 
     [Header("FOV Animation")]
     [Tooltip("Curve speed for FOV lerp. Higher = faster.")]
@@ -202,7 +202,9 @@ public class CameraFollow : MonoBehaviour
     private float _voidWallPull;
     private float _voidWallPullVel;
     private float _voidWallRawPull;
+    private float _voidWallIrisPull;
     private Vector3 _voidHoldLocal;
+    private bool _lookBehindHeld;
     private Vector3 _voidBarrierOffset;
     private Quaternion _voidFreeRot = Quaternion.identity;
     private bool _voidFreeRotValid;
@@ -228,9 +230,14 @@ public class CameraFollow : MonoBehaviour
 
     /// <summary>
     /// 0–1 geometric demand for the void-wall camera compress (before pose smooth).
-    /// RacingVoidWall uses this so screen goo / iris starts when the chase cam begins zooming in.
     /// </summary>
     public float VoidWallCameraCompress01 => _voidWallRawPull;
+
+    /// <summary>
+    /// 0–1 early arm for screen goo / iris. Same plane math as the chase-cam compress,
+    /// but with <see cref="voidWallIrisLeadMeters"/> so the iris starts before the zoom.
+    /// </summary>
+    public float VoidWallIrisArm01 => _voidWallIrisPull;
 
     // Screen shake state
     private float shakeTimer = 0f;
@@ -246,7 +253,6 @@ public class CameraFollow : MonoBehaviour
     private float _turnLagSharpnessBlend;
     private Coroutine _mapPeekCR;
     private bool _mapPeekHeld;
-    private float _lookBehindBlend;
 
     // FOV animation state
     private float _startFOV;
@@ -874,25 +880,36 @@ public class CameraFollow : MonoBehaviour
         if (smoothedForward == Vector3.zero)
             smoothedForward = targetForwardFlat;
 
-        // Hold look-behind (R3 / C), same pattern as map-peek FOV hold.
+        // Hold look-behind (R3 / C): instantaneous 180° flip of the current view.
         bool lookBehindHeld = RacingInputReader.Instance != null && RacingInputReader.Instance.LookBehindHeld;
-        float lookBehindTarget = lookBehindHeld ? 1f : 0f;
-        float lookBehindStep = Time.deltaTime / Mathf.Max(0.05f, lookBehindBlendSeconds);
-        _lookBehindBlend = Mathf.MoveTowards(_lookBehindBlend, lookBehindTarget, lookBehindStep);
-        float lookBehindT = Mathf.SmoothStep(0f, 1f, _lookBehindBlend);
-        Vector3 chaseForwardFlat = Vector3.Slerp(targetForwardFlat, -targetForwardFlat, lookBehindT).normalized;
-        if (chaseForwardFlat.sqrMagnitude < 0.0001f)
-            chaseForwardFlat = targetForwardFlat;
-
-        // Snappier 180° swing while entering / exiting look-behind.
-        if (_lookBehindBlend > 0.001f && _lookBehindBlend < 0.999f)
+        bool lookBehindEdge = lookBehindHeld != _lookBehindHeld;
+        Vector3 chaseForwardFlat = targetForwardFlat;
+        if (lookBehindHeld)
         {
-            float flipLag = Mathf.Max(rotationLag * lookBehindFlipLagMul, 12f);
-            smoothedForward = Vector3.Slerp(
-                smoothedForward,
-                chaseForwardFlat,
-                1f - Mathf.Exp(-flipLag * Time.deltaTime));
+            if (lookBehindEdge)
+            {
+                // Press: flip whatever heading the player is seeing right now.
+                Vector3 viewFlat = FlattenForward(
+                    _voidFreeRotValid ? (_voidFreeRot * Vector3.forward) : transform.forward,
+                    smoothedForward.sqrMagnitude > 0.0001f ? smoothedForward : targetForwardFlat);
+                chaseForwardFlat = -viewFlat;
+                smoothedForward = chaseForwardFlat;
+            }
+            else
+            {
+                // Hold: stay in reverse chase relative to the car.
+                chaseForwardFlat = -targetForwardFlat;
+                if (lookBehindInstant)
+                    smoothedForward = chaseForwardFlat;
+            }
         }
+        else if (lookBehindEdge)
+        {
+            chaseForwardFlat = targetForwardFlat;
+            if (lookBehindInstant)
+                smoothedForward = targetForwardFlat;
+        }
+        _lookBehindHeld = lookBehindHeld;
 
         // Smoothed: the multiplier reads the camera's own view, so an instant value can feed back and wobble.
         _offCenterLagMul = Mathf.Lerp(_offCenterLagMul, ComputeOffCenterLagMultiplier(), 1f - Mathf.Exp(-6f * Time.deltaTime));
@@ -945,6 +962,14 @@ public class CameraFollow : MonoBehaviour
         {
             // Normal follow (including mid-air / post-landing trick release).
             ComputeNormalFollow(chaseForwardFlat, out basePos, out baseRot);
+        }
+
+        // Instant look-behind: hard-snap pose so follow lag cannot soften the 180°.
+        if (lookBehindInstant && (lookBehindHeld || lookBehindEdge) && !fullyLocked)
+        {
+            SnapChasePose(chaseForwardFlat, out basePos, out baseRot);
+            smoothedForward = chaseForwardFlat;
+            _prevTargetForwardFlat = chaseForwardFlat;
         }
 
         Vector3 freePos = basePos;
@@ -1184,6 +1209,24 @@ public class CameraFollow : MonoBehaviour
         Vector3 desiredPos = target.position + lockYaw * FollowOffset;
         float follow = positionFollowSpeed * _offCenterLagMul;
         return Vector3.Lerp(transform.position, desiredPos, follow * Time.deltaTime);
+    }
+
+    /// <summary>Hard chase pose for look-behind — no position/rotation lag.</summary>
+    private void SnapChasePose(Vector3 chaseForwardFlat, out Vector3 basePos, out Quaternion baseRot)
+    {
+        if (chaseForwardFlat.sqrMagnitude < 0.0001f)
+            chaseForwardFlat = Vector3.forward;
+        chaseForwardFlat.y = 0f;
+        if (chaseForwardFlat.sqrMagnitude < 0.0001f)
+            chaseForwardFlat = Vector3.forward;
+        chaseForwardFlat.Normalize();
+
+        Quaternion yawOnly = Quaternion.LookRotation(chaseForwardFlat, Vector3.up);
+        basePos = target.position + yawOnly * FollowOffset;
+        Vector3 e = yawOnly.eulerAngles;
+        e.x = cameraPitch;
+        e.z = 0f;
+        baseRot = AirLockDesired(Quaternion.Euler(e), basePos);
     }
 
     private void ComputeNormalFollow(Vector3 targetForwardFlat, out Vector3 basePos, out Quaternion baseRot)
@@ -1467,8 +1510,14 @@ public class CameraFollow : MonoBehaviour
             float sideDesired = Vector3.Dot(desired - origin, planeFwd);
             float slide = Mathf.Max(0.8f, Vector3.Dot(chaseFwd, desired - parked));
             rawPull = Mathf.Clamp01((gap - sideDesired) / slide);
+            float irisClearance = gap + Mathf.Max(0f, voidWallIrisLeadMeters);
+            _voidWallIrisPull = Mathf.Clamp01((irisClearance - sideDesired) / slide);
             if (rawPull > 0f)
                 _voidHoldLocal = parked - target.position;
+        }
+        else
+        {
+            _voidWallIrisPull = 0f;
         }
 
         _voidWallRawPull = rawPull;
@@ -1480,6 +1529,8 @@ public class CameraFollow : MonoBehaviour
             _voidWallPull = 0f;
             _voidWallPullVel = 0f;
             _voidWallRawPull = 0f;
+            if (_voidWallIrisPull < 0.001f)
+                _voidWallIrisPull = 0f;
             return;
         }
 

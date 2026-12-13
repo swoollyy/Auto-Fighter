@@ -57,10 +57,10 @@ public class RacingVoidWall : MonoBehaviour
     [SerializeField, Min(0f)] private float runEndSurgeLeadOverPlayer = 4f;
         
     [Header("Look / Hear")]
-    [Tooltip("Fallback along-track gap (m) for screen goo / iris only when CameraFollow is missing. Live trigger is CameraFollow.VoidWallCameraCompress01 (chase cam starts zooming in).")]
-    [SerializeField, Min(1f)] private float screenGooStartGap = 6f;
-    [Tooltip("CameraFollow void-wall compress (0–1) that arms screen goo / iris. Matches the moment the chase cam starts easing closer.")]
-    [SerializeField, Range(0.005f, 0.2f)] private float screenGooCameraPullArm = 0.02f;
+    [Tooltip("Fallback along-track gap (m) for screen goo / iris only when CameraFollow is missing. Live trigger is CameraFollow.VoidWallIrisArm01 (lead before chase-cam zoom).")]
+    [SerializeField, Min(1f)] private float screenGooStartGap = 10f;
+    [Tooltip("CameraFollow iris-arm (0–1) that starts screen goo. Uses voidWallIrisLeadMeters so goo begins before the cam zooms.")]
+    [SerializeField, Range(0.005f, 0.2f)] private float screenGooCameraPullArm = 0.01f;
     [Tooltip("Along-track meters behind the car before the void loop may start. Independent of screen goo. A few meters of off-center catch-up stays silent.")]
     [SerializeField, Min(2f)] private float audioStartGap = 9.5f;
     [Tooltip("Extra meters the gap must open before the loop stops, so riding the edge of the start gap does not retrigger it every steer.")]
@@ -1016,10 +1016,10 @@ public class RacingVoidWall : MonoBehaviour
             return Mathf.InverseLerp(fallbackStart, end, gap);
         }
 
-        float camPull = follow.VoidWallCameraCompress01;
+        // Iris arms from the early lead signal (before chase-cam compress), not the zoom itself.
+        float camPull = follow.VoidWallIrisArm01;
         float arm = Mathf.Clamp(screenGooCameraPullArm, 0.005f, 0.2f);
 
-        // Arm the first frame the void barrier asks the chase cam to zoom closer.
         if (camPull >= arm)
         {
             if (!_screenGooFromCameraArmed)
@@ -1855,7 +1855,7 @@ public class RacingVoidWall : MonoBehaviour
         else if (target < _smoothedScreenProx)
             rate = 1.15f;
         else
-            rate = 2.8f;
+            rate = 4.6f;
         _smoothedScreenProx = Mathf.MoveTowards(_smoothedScreenProx, target, rate * dt);
     }
 
