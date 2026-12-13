@@ -12,6 +12,18 @@ public class TutorialUIHighlightStepSO : ScriptableObject
         SkillNode = 0,
         /// <summary>Cost line on the open skill detail panel.</summary>
         SkillDetailCost = 1,
+        /// <summary>Toolbar button that opens the run-item inventory.</summary>
+        InventoryButton = 2,
+        /// <summary>Unequipped inventory row for <see cref="questItem"/>.</summary>
+        InventoryItem = 3,
+        /// <summary>Toolbar button that opens the quest board.</summary>
+        QuestButton = 4,
+        /// <summary>Quest board card, while the post-open lines play.</summary>
+        QuestBoard = 5,
+        /// <summary>First car equip slot on the inventory panel.</summary>
+        CarSlot = 6,
+        /// <summary>First real inventory row, or the empty row if nothing is owned yet.</summary>
+        InventoryGuideItem = 7,
     }
 
     public enum CompletionMode
@@ -37,6 +49,9 @@ public class TutorialUIHighlightStepSO : ScriptableObject
 
     [Tooltip("Used when targetKind is SkillNode (which skill node to spotlight).")]
     public SkillType skillTarget = SkillType.MaxFuel_Add;
+
+    [Tooltip("Used when targetKind is InventoryItem.")]
+    public RacingQuestRunItem questItem = RacingQuestRunItem.Forcefield;
 
     [Header("Completion")]
     [Tooltip("WaitForTargetHover = force-hover hole. UntilBoundSequenceEnds = view-only while startWhenSequenceStarts plays.")]

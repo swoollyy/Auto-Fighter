@@ -40,6 +40,7 @@ public sealed class RacingQuestsPanelUI : MonoBehaviour
     private void Update()
     {
         if (panelRoot == null || !panelRoot.activeSelf) return;
+        if (GameplayUIInputGuard.IsTutorialHighlightActive) return;
 
         if (IsBackClosePressed())
             HidePanel();
@@ -78,6 +79,7 @@ public sealed class RacingQuestsPanelUI : MonoBehaviour
     {
         if (panelRoot != null) panelRoot.SetActive(true);
         RefreshAllRows();
+        AttentionStarBadge.AcknowledgeQuests();
     }
 
     public void HidePanel()
@@ -89,10 +91,28 @@ public sealed class RacingQuestsPanelUI : MonoBehaviour
     {
         if (panelRoot == null) return;
         panelRoot.SetActive(!panelRoot.activeSelf);
-        if (panelRoot.activeSelf) RefreshAllRows();
+        if (panelRoot.activeSelf)
+        {
+            RefreshAllRows();
+            AttentionStarBadge.AcknowledgeQuests();
+        }
     }
 
     public bool IsPanelOpen => panelRoot != null && panelRoot.activeSelf;
+
+    /// <summary>Spotlight rect for the quest card (the inner board, not the full-screen root).</summary>
+    public bool TryGetBoardRect(out RectTransform rect)
+    {
+        rect = null;
+        ShowPanel();
+        if (panelRoot == null) return false;
+
+        if (panelRoot.transform.childCount > 0)
+            rect = panelRoot.transform.GetChild(0) as RectTransform;
+        if (rect == null)
+            rect = panelRoot.transform as RectTransform;
+        return rect != null;
+    }
 
     private void HandleQuestProgressChanged(RacingQuestType _)
     {

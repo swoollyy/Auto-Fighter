@@ -21,13 +21,13 @@ MonoBehaviour:
   track:
     overrideTrack: 1
     segmentPrefab: {fileID: 3253188342474316155, guid: 4aed576c96eef9c4a94e354456d9171c, type: 3}
-    segmentCount: 160
+    segmentCount: 210
     autoDetectSegmentLength: 0
     segmentLength: 10
-    minTurnAngle: 35
-    startMaxTurnAngle: 40
-    endMaxTurnAngle: 60
-    startTurnChance: 0.6
+    minTurnAngle: 10
+    startMaxTurnAngle: 20
+    endMaxTurnAngle: 29.4
+    startTurnChance: 0.5
     endTurnChance: 0.8
     maxWiggleAngle: 3
     wiggleOverDistance: 0.272
@@ -794,7 +794,7 @@ MonoBehaviour:
     - patronId: 0
       enabled: 1
       prefab: {fileID: 4645873251185170008, guid: ad6f4113e507721b2f8d49a3c7e1b5a4, type: 3}
-      normalizedProgress: 0.12
+      normalizedProgress: 0.5
       minNormalizedProgress: 0.02
       lateralFractionOfHalfWidth: 0
       lateralSign: 0
@@ -822,7 +822,7 @@ MonoBehaviour:
     spawnEnableProgress: 0.15
     minSpawnCooldown: 3
     spawnCooldownRandomRange: {x: 0.85, y: 1.15}
-    baseProjectileSpeed: 7
+    baseProjectileSpeed: 9
     flightTimeClamp: {x: 0.55, y: 2.75}
     meteorSpawnHeight: 34
     meteorHorizontalOffset: 14
@@ -832,17 +832,17 @@ MonoBehaviour:
     hitLayers:
       serializedVersion: 2
       m_Bits: 12322817
-    explosiveByDefault: 0
+    explosiveByDefault: 1
     explosionRadius: 3
     explosionKnockback: 8
-    projectileSizeRange: {x: 1.1, y: 2.5}
+    projectileSizeRange: {x: 1.4, y: 3}
     sizeGainOverDistance: 0.2
     lateralJitter: 2.63
     forwardJitter: 0
     destroyReward: 12
-    accuracyByProgress: {x: 0.9, y: 1}
-    maxMissLateral: 4
-    maxMissForward: 3
+    accuracyByProgress: {x: 0.7, y: 1}
+    maxMissLateral: 5
+    maxMissForward: 5
     explosionChanceByProgress: {x: 0.1, y: 0.4}
     debugDraw: 1
   rollingLogs:
@@ -908,8 +908,8 @@ MonoBehaviour:
     streamSpawnDuringRun: 1
     useSmoothing: 1
     smoothingSubdivisionsPerSegment: 12
-    sectionSpacing: 210
-    maxActiveSections: 1
+    sectionSpacing: 150
+    maxActiveSections: 3
     minSpawnDistanceAhead: 40
     maxSpawnDistanceAhead: 220
     initialPreSpawnDistance: 250
@@ -918,7 +918,7 @@ MonoBehaviour:
     spawnChanceByProgress: {x: 0.1, y: 0.3}
     sectionLength: 52
     sectionLengthJitter: 8
-    roadWidthScale: 1.02
+    roadWidthScale: 1.1
     roadLayer:
       serializedVersion: 2
       m_Bits: 24576

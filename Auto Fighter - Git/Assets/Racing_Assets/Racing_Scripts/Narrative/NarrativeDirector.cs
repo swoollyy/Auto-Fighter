@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AutoFighter.Core;
 using UnityEngine;
 
 /// <summary>
@@ -32,6 +33,24 @@ public class NarrativeDirector : MonoBehaviour
     [Tooltip("Played once on the skill tree after collecting The Taskmaster. Explains quests / inventory.")]
     [SerializeField] private DialogueSequenceSO taskmasterSkillTreeDialogue;
 
+    [Tooltip("Played right after the Taskmaster garage line. The Quests button spotlight starts when this ends.")]
+    [SerializeField] private DialogueSequenceSO questMenuIntroDialogue;
+
+    [Header("Quest equip tutorials")]
+    [Tooltip("Played when the Forcefield unlock node is purchased. Highlight steps chain off this.")]
+    [SerializeField] private DialogueSequenceSO forcefieldPurchasedDialogue;
+    [Tooltip("Played when the Grapple Hook unlock node is purchased.")]
+    [SerializeField] private DialogueSequenceSO grapplePurchasedDialogue;
+    [Tooltip("Played once when Coin Compadre Unlock is purchased.")]
+    [SerializeField] private DialogueSequenceSO coinCompadreDialogue;
+
+    [Header("In-run ability tutorials")]
+    [SerializeField] private DialogueSequenceSO driftRunDialogue;
+    [SerializeField] private DialogueSequenceSO grappleRunDialogue;
+    [SerializeField] private DialogueSequenceSO forcefieldRunDialogue;
+    [Tooltip("How close an obstacle has to be before the forcefield pause.")]
+    [SerializeField, Min(2f)] private float forcefieldTeachRange = 12f;
+
     [Header("Debug")]
     [SerializeField] private bool logTriggerChecks;
 
@@ -43,7 +62,21 @@ public class NarrativeDirector : MonoBehaviour
     private static readonly HashSet<string> StoryFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private static int _totalRunsCompleted;
     private bool _pendingMaxFuelPurchaseDialogue;
+    private DialogueSequenceSO _pendingPurchaseDialogue;
+    private string _pendingPurchaseFlag;
     private bool _subscribedToDialogue;
+    private bool _dayCardFinishedThisRun;
+    private static readonly Collider[] TeachOverlap = new Collider[32];
+
+    public const string DriftRunTutorialFlag = "drift_run_tutorial_shown";
+    public const string GrappleRunTutorialFlag = "grapple_run_tutorial_shown";
+    public const string ForcefieldRunTutorialFlag = "forcefield_run_tutorial_shown";
+    public const string ForcefieldBoughtFlag = "quest_forcefield_bought";
+    public const string GrappleBoughtFlag = "quest_grapple_bought";
+    public const string CoinCompadreExplainedFlag = "coin_compadre_explained";
+    public const string QuestsMenuIntroFlag = "quests_menu_intro_shown";
+    public const string InventoryGuideDoneFlag = "inventory_guide_done";
+    private const string PrefsMenuGuidesShown = "Narrative_MenuGuidesShown";
 
     public const string Trial1CompleteFlag = "trial1_complete";
     public const string Trial1CompleteShownFlag = "trial1_complete_shown";
@@ -55,6 +88,7 @@ public class NarrativeDirector : MonoBehaviour
         StoryFlags.Clear();
         _totalRunsCompleted = 0;
         PlayerPrefs.DeleteKey(PrefsPendingTrial1Key);
+        ClearMenuGuidePrefs();
     }
 
     private void Awake()
@@ -83,6 +117,7 @@ public class NarrativeDirector : MonoBehaviour
     {
         SubscribeDialogue();
         ApplyOpeningNarrativeSkipFromProgress();
+        ApplyMenuGuideSkipFromPrefs();
         HelpPatronProgress.PrepareForTriggerCheck();
         // Same as CanAfford Max Fuel: play on Start while the results-return goo is still
         // sealed. GameManager / iris failsafe then opens onto the line.
@@ -93,6 +128,7 @@ public class NarrativeDirector : MonoBehaviour
     {
         if (!_subscribedToDialogue)
             SubscribeDialogue();
+        TickRunAbilityTutorials();
     }
 
     /// <summary>
@@ -131,6 +167,7 @@ public class NarrativeDirector : MonoBehaviour
         if (_subscribedToDialogue) return;
         if (DialogueManager.Instance == null) return;
         DialogueManager.Instance.OnSequenceCompleted += HandleDialogueSequenceCompleted;
+        DialogueManager.Instance.OnSequenceCompleting += HandleDialogueSequenceCompleting;
         _subscribedToDialogue = true;
     }
 
@@ -138,17 +175,65 @@ public class NarrativeDirector : MonoBehaviour
     {
         if (!_subscribedToDialogue) return;
         if (DialogueManager.Instance != null)
+        {
             DialogueManager.Instance.OnSequenceCompleted -= HandleDialogueSequenceCompleted;
+            DialogueManager.Instance.OnSequenceCompleting -= HandleDialogueSequenceCompleting;
+        }
         _subscribedToDialogue = false;
+    }
+
+    private void HandleDialogueSequenceCompleting(DialogueSequenceSO completed)
+    {
+        if (completed == null || questMenuIntroDialogue == null) return;
+        if (completed != taskmasterSkillTreeDialogue) return;
+        // Chain while the Taskmaster box is still up, same as a highlight that starts on complete.
+        PlayDialogueOnce(questMenuIntroDialogue, QuestsMenuIntroFlag);
     }
 
     private void HandleDialogueSequenceCompleted(DialogueSequenceSO completed)
     {
         HelpPatronProgress.HandleDialogueSequenceCompleted(completed);
 
-        if (!_pendingMaxFuelPurchaseDialogue) return;
-        _pendingMaxFuelPurchaseDialogue = false;
-        TryPlayFirstUpgradePurchasedDialogue(firstUpgradeSkill, 1);
+        if (_pendingMaxFuelPurchaseDialogue)
+        {
+            _pendingMaxFuelPurchaseDialogue = false;
+            TryPlayFirstUpgradePurchasedDialogue(firstUpgradeSkill, 1);
+        }
+
+        if (_pendingPurchaseDialogue != null)
+        {
+            if (DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying)
+                return;
+
+            DialogueSequenceSO pending = _pendingPurchaseDialogue;
+            string flag = _pendingPurchaseFlag;
+            _pendingPurchaseDialogue = null;
+            _pendingPurchaseFlag = null;
+            PlayDialogueOnce(pending, flag);
+        }
+
+        if (completed != null &&
+            string.Equals(completed.setStoryFlagOnComplete, InventoryGuideDoneFlag, StringComparison.OrdinalIgnoreCase))
+            MarkMenuGuidesSeen();
+    }
+
+    /// <summary>Menu tutorials already finished (or a later trial skipped them). Do not replay the spotlights.</summary>
+    public static void ApplyMenuGuideSkipFromPrefs()
+    {
+        if (PlayerPrefs.GetInt(PrefsMenuGuidesShown, 0) != 1) return;
+        SetStoryFlag(QuestsMenuIntroFlag);
+        SetStoryFlag("quests_menu_opened");
+        SetStoryFlag("quests_board_shown");
+        SetStoryFlag("inventory_menu_opened");
+        SetStoryFlag("inventory_guide_item_shown");
+        SetStoryFlag(InventoryGuideDoneFlag);
+    }
+
+    public static void MarkMenuGuidesSeen()
+    {
+        PlayerPrefs.SetInt(PrefsMenuGuidesShown, 1);
+        PlayerPrefs.Save();
+        ApplyMenuGuideSkipFromPrefs();
     }
 
     /// <summary>Set a story flag (e.g. "intro_done", "met_mechanic"). Persists for session only unless you save it.</summary>
@@ -174,6 +259,33 @@ public class NarrativeDirector : MonoBehaviour
         StoryFlags.Clear();
         _totalRunsCompleted = 0;
         PlayerPrefs.DeleteKey(PrefsPendingTrial1Key);
+        ClearMenuGuidePrefs();
+    }
+
+    /// <summary>
+    /// Delete the current profile. Used when the Overseer kicks the player out.
+    /// The next menu load creates a fresh save.
+    /// </summary>
+    public static void WipeProfileAfterExpulsion()
+    {
+        SaveSystem.Delete();
+        RacingSkillTreeManager.Instance?.ClearAllData();
+        HelpPatronProgress.ClearAllData();
+        ResetSessionState();
+        if (DayTrialManager.Instance != null)
+            DayTrialManager.Instance.ResetProgressionToStart();
+        PlayerPrefs.DeleteKey("GM_PlayDepositOnLoad_v1");
+        PlayerPrefs.DeleteKey("RacingTrial_Day");
+        PlayerPrefs.DeleteKey("RacingTrial_Index");
+        PlayerPrefs.DeleteKey("RacingTrial_AllDone");
+        PlayerPrefs.DeleteKey("RacingTrial_Baseline");
+        PlayerPrefs.Save();
+    }
+
+    /// <summary>Same Play Mode wipe as the skill-tree and quest keys. Not cleared between runs inside one session.</summary>
+    public static void ClearMenuGuidePrefs()
+    {
+        PlayerPrefs.DeleteKey(PrefsMenuGuidesShown);
     }
 
     /// <summary>Returns true if the flag has been set.</summary>
@@ -277,7 +389,42 @@ public class NarrativeDirector : MonoBehaviour
     /// </summary>
     public static void NotifySkillPurchased(SkillType type, int newLevel)
     {
-        Instance?.TryPlayFirstUpgradePurchasedDialogue(type, newLevel);
+        if (Instance == null) return;
+        Instance.TryPlayFirstUpgradePurchasedDialogue(type, newLevel);
+        Instance.TryPlayUnlockPurchaseDialogue(type, newLevel);
+    }
+
+    /// <summary>A run is loading. Hold the in-run tutorials until the day card is gone.</summary>
+    public static void NotifyRunLoading()
+    {
+        if (Instance != null)
+            Instance._dayCardFinishedThisRun = false;
+    }
+
+    /// <summary>Call when the DAY card has faded and the run is about to accept input.</summary>
+    public static void NotifyDayCardFinished()
+    {
+        if (Instance == null) return;
+        Instance._dayCardFinishedThisRun = true;
+    }
+
+    /// <summary>True when this run should hand off from the run card into the drift tutorial.</summary>
+    public static bool IsDriftRunTutorialDue()
+    {
+        if (Instance == null || Instance.driftRunDialogue == null)
+            return false;
+        if (HasStoryFlag(DriftRunTutorialFlag))
+            return false;
+        return IsDriftUnlocked();
+    }
+
+    /// <summary>
+    /// Start the one-time drift tutorial so its box fades in on its own.
+    /// Call as the run card begins to leave, not while the load iris is still sealed.
+    /// </summary>
+    public static void PlayDriftRunTutorialFromRunCard()
+    {
+        Instance?.TryPlayDriftRunTutorial();
     }
 
     /// <summary>Get the number of runs completed this session (for conditions).</summary>
@@ -335,6 +482,149 @@ public class NarrativeDirector : MonoBehaviour
             Debug.Log("[NarrativeDirector] First upgrade purchased — " + maxFuelPurchasedDialogue.name);
 
         PlayDialogueOnce(maxFuelPurchasedDialogue, maxFuelPurchasedFlag);
+    }
+
+    private void TryPlayUnlockPurchaseDialogue(SkillType type, int newLevel)
+    {
+        if (newLevel != 1) return;
+
+        if (type == SkillType.ForcefieldUnlock)
+            QueuePurchaseDialogue(forcefieldPurchasedDialogue, ForcefieldBoughtFlag);
+        else if (type == SkillType.GrappleHookUnlock)
+            QueuePurchaseDialogue(grapplePurchasedDialogue, GrappleBoughtFlag);
+        else if (type == SkillType.CoinFriendUnlock)
+            QueuePurchaseDialogue(coinCompadreDialogue, CoinCompadreExplainedFlag);
+    }
+
+    private void QueuePurchaseDialogue(DialogueSequenceSO sequence, string flag)
+    {
+        if (sequence == null || string.IsNullOrEmpty(flag)) return;
+        if (HasStoryFlag(flag)) return;
+        if (DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying)
+        {
+            _pendingPurchaseDialogue = sequence;
+            _pendingPurchaseFlag = flag;
+            return;
+        }
+
+        PlayDialogueOnce(sequence, flag);
+    }
+
+    private void TryPlayDriftRunTutorial()
+    {
+        if (driftRunDialogue == null || HasStoryFlag(DriftRunTutorialFlag))
+            return;
+        if (!IsDriftUnlocked())
+            return;
+        if (DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying)
+            return;
+        PlayDialogueOnce(driftRunDialogue, DriftRunTutorialFlag);
+    }
+
+    private void TickRunAbilityTutorials()
+    {
+        if (DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying)
+            return;
+
+        var gm = GameManager_Racing.Instance;
+        if (!_dayCardFinishedThisRun)
+            return;
+        if (gm == null || !gm.IsGameplayLive || gm.ProgressState != GameManager_Racing.GameProgressState.InRun)
+            return;
+
+        CarController car = gm.ActiveCar;
+        if (car == null || car.IsOutOfFuel || car.IsInCrash)
+            return;
+
+        if (TryPlayGrappleRunTutorial(car))
+            return;
+        TryPlayForcefieldRunTutorial(car);
+    }
+
+    private bool TryPlayGrappleRunTutorial(CarController car)
+    {
+        if (grappleRunDialogue == null || HasStoryFlag(GrappleRunTutorialFlag))
+            return false;
+
+        var quests = RacingQuestUnlockManager.Instance;
+        if (quests == null || !quests.IsItemEquipped(RacingQuestRunItem.GrappleHook))
+            return false;
+
+        GrappleHook hook = car.GetComponent<GrappleHook>();
+        if (hook == null || !hook.TryGetRangeTarget(out _))
+            return false;
+
+        PlayDialogueOnce(grappleRunDialogue, GrappleRunTutorialFlag);
+        return true;
+    }
+
+    private void TryPlayForcefieldRunTutorial(CarController car)
+    {
+        if (forcefieldRunDialogue == null || HasStoryFlag(ForcefieldRunTutorialFlag))
+            return;
+
+        var quests = RacingQuestUnlockManager.Instance;
+        if (quests == null || !quests.IsItemEquipped(RacingQuestRunItem.Forcefield))
+            return;
+
+        if (!IsTeachObstacleClose(car, forcefieldTeachRange))
+            return;
+
+        PlayDialogueOnce(forcefieldRunDialogue, ForcefieldRunTutorialFlag);
+    }
+
+    private static bool IsDriftUnlocked()
+    {
+        var skills = RacingSkillTreeManager.Instance;
+        return skills != null && skills.GetLevel(SkillType.DriftUnlock) > 0;
+    }
+
+    private static bool IsTeachObstacleClose(CarController car, float range)
+    {
+        if (car == null || range <= 0f)
+            return false;
+
+        Vector3 origin = car.transform.position;
+        int mask = LayerMask.GetMask("Wall", "Creatures", "Environment", "NPCCar", "Log", "Projectile");
+        int count = Physics.OverlapSphereNonAlloc(origin, range, TeachOverlap, mask, QueryTriggerInteraction.Ignore);
+        Vector3 forward = car.transform.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 1e-6f)
+            forward = Vector3.forward;
+        else
+            forward.Normalize();
+
+        for (int i = 0; i < count; i++)
+        {
+            Collider col = TeachOverlap[i];
+            TeachOverlap[i] = null;
+            if (col == null || col.isTrigger)
+                continue;
+            if (col.transform.IsChildOf(car.transform))
+                continue;
+
+            bool threat = false;
+            RacingObstacle obstacle = col.GetComponentInParent<RacingObstacle>();
+            if (obstacle != null && !obstacle.SoftCrashConsumed)
+                threat = true;
+
+            TrackCreature creature = col.GetComponentInParent<TrackCreature>();
+            if (creature != null && creature.IsLargeCreature && !creature.IsDead)
+                threat = true;
+
+            if (!threat)
+                continue;
+
+            Vector3 to = col.bounds.center - origin;
+            to.y = 0f;
+            if (to.sqrMagnitude < 1f)
+                continue;
+            if (Vector3.Dot(forward, to.normalized) < 0.2f)
+                continue;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>Evaluate trigger entries and play the first matching sequence (once per condition).</summary>
@@ -402,7 +692,12 @@ public class NarrativeTriggerCondition
         RunCountEquals,            // total runs == value
         RunCountAtLeast,           // total runs >= value
         HasStoryFlag,              // a flag is set
-        DoesNotHaveStoryFlag
+        DoesNotHaveStoryFlag,
+        ForcefieldQuestReady,      // quest done, unlock node not bought yet
+        GrappleQuestReady,
+        ForcefieldEquipReady,      // node bought, item not equipped yet
+        GrappleEquipReady,
+        CoinCompadreExplainReady   // compadre owned, explanation not shown yet
     }
 
     public TriggerType type = TriggerType.FirstRunOnly;
@@ -430,9 +725,67 @@ public class NarrativeTriggerCondition
                 return !string.IsNullOrEmpty(storyFlag) && NarrativeDirector.HasStoryFlag(storyFlag);
             case TriggerType.DoesNotHaveStoryFlag:
                 return string.IsNullOrEmpty(storyFlag) || !NarrativeDirector.HasStoryFlag(storyFlag);
+            case TriggerType.ForcefieldQuestReady:
+                return IsQuestNodeUnpurchased(RacingQuestType.Forcefield, SkillType.ForcefieldUnlock);
+            case TriggerType.GrappleQuestReady:
+                return IsQuestNodeUnpurchased(RacingQuestType.GrappleHook, SkillType.GrappleHookUnlock);
+            case TriggerType.ForcefieldEquipReady:
+                return IsQuestItemWaitingToEquip(RacingQuestType.Forcefield, SkillType.ForcefieldUnlock, RacingQuestRunItem.Forcefield);
+            case TriggerType.GrappleEquipReady:
+                return IsQuestItemWaitingToEquip(RacingQuestType.GrappleHook, SkillType.GrappleHookUnlock, RacingQuestRunItem.GrappleHook);
+            case TriggerType.CoinCompadreExplainReady:
+                return IsCoinCompadreOwnedOnSkillTree();
             default:
                 return false;
         }
+    }
+
+    private static bool IsOnSkillTreeForTutorial()
+    {
+        var gm = GameManager_Racing.Instance;
+        if (gm == null) return false;
+        var state = gm.ProgressState;
+        return state == GameManager_Racing.GameProgressState.SkillTree
+            || state == GameManager_Racing.GameProgressState.MainMenu;
+    }
+
+    private static bool IsQuestUnlocked(RacingQuestType quest)
+    {
+        var mgr = RacingQuestUnlockManager.Instance;
+        if (mgr == null) return false;
+        switch (quest)
+        {
+            case RacingQuestType.Forcefield: return mgr.IsForcefieldUnlocked;
+            case RacingQuestType.GrappleHook: return mgr.IsGrappleHookUnlocked;
+            default: return false;
+        }
+    }
+
+    private static bool IsCoinCompadreOwnedOnSkillTree()
+    {
+        if (!IsOnSkillTreeForTutorial())
+            return false;
+        var skills = RacingSkillTreeManager.Instance;
+        return skills != null && skills.GetLevel(SkillType.CoinFriendUnlock) > 0;
+    }
+
+    private static bool IsQuestNodeUnpurchased(RacingQuestType quest, SkillType skill)
+    {
+        if (!IsOnSkillTreeForTutorial() || !IsQuestUnlocked(quest))
+            return false;
+        var skills = RacingSkillTreeManager.Instance;
+        return skills != null && skills.GetLevel(skill) == 0;
+    }
+
+    private static bool IsQuestItemWaitingToEquip(RacingQuestType quest, SkillType skill, RacingQuestRunItem item)
+    {
+        if (!IsOnSkillTreeForTutorial() || !IsQuestUnlocked(quest))
+            return false;
+        var skills = RacingSkillTreeManager.Instance;
+        var items = RacingQuestUnlockManager.Instance;
+        if (skills == null || items == null) return false;
+        if (skills.GetLevel(skill) <= 0) return false;
+        return !items.IsItemEquipped(item);
     }
 
     /// <summary>

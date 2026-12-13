@@ -85,6 +85,33 @@ public static class HelpPatronProgress
         }
     }
 
+    static bool _questButtonsRevealed;
+
+    /// <summary>
+    /// The toolbar buttons stay hidden through the Taskmaster's garage lines.
+    /// They appear with the outline that asks the player to open quests.
+    /// </summary>
+    public static bool ShouldShowQuestInventoryButtons
+    {
+        get
+        {
+            if (_questButtonsRevealed)
+                return true;
+            if (NarrativeDirector.HasStoryFlag("quests_menu_opened"))
+                return true;
+            return false;
+        }
+    }
+
+    /// <summary>Call when the quest-button outline starts, so the buttons and the outline arrive together.</summary>
+    public static void RevealQuestInventoryButtons()
+    {
+        if (_questButtonsRevealed)
+            return;
+        _questButtonsRevealed = true;
+        OnChanged?.Invoke();
+    }
+
     /// <summary>True when collected and the garage Taskmaster sequence has not played yet.</summary>
     public static bool HasPendingSkillTreeIntro
     {
@@ -237,6 +264,7 @@ public static class HelpPatronProgress
     public static void ClearAllData()
     {
         _loaded = true;
+        _questButtonsRevealed = false;
         Collected.Clear();
         foreach (HelpPatronId id in Enum.GetValues(typeof(HelpPatronId)))
         {

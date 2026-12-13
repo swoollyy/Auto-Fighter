@@ -406,7 +406,8 @@ public class VintageTVController : MonoBehaviour
         if (_car == null)
             TryBindToActiveCar();
 
-        _introBlendElapsed += Time.unscaledDeltaTime;
+        if (!RunStartIntroUI.IsHeldForDialogue)
+            _introBlendElapsed += Time.unscaledDeltaTime;
         float u = _introBlendDuration > 0f
             ? Mathf.Clamp01(_introBlendElapsed / _introBlendDuration)
             : 1f;
@@ -462,7 +463,8 @@ public class VintageTVController : MonoBehaviour
         vintageMat.SetFloat(ID_Jitter, Mathf.Clamp01(look.jitter));
         vintageMat.SetFloat(ID_Vignette, Mathf.Clamp01(look.vignette));
         vintageMat.SetFloat(ID_Chromatic, Mathf.Clamp(look.chromatic, 0f, maxShaderChromatic));
-        vintageMat.SetFloat(ID_TimeScale, look.timeScale);
+        float tvTime = RunStartIntroUI.IsHeldForDialogue ? 0f : look.timeScale;
+        vintageMat.SetFloat(ID_TimeScale, tvTime);
         vintageMat.SetFloat(ID_ColorFlip, 0f);
         vintageMat.SetFloat(ID_ColorFlipGain, crashColorFlipGain);
     }

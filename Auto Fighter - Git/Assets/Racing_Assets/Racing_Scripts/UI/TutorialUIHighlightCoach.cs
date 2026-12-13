@@ -147,11 +147,70 @@ public class TutorialUIHighlightCoach : MonoBehaviour
             dialogueUI?.SetScreenDimVisible(false);
         }
 
+        if (TryCompleteInventoryStep())
+            return;
+
         if (!_cutoutReady || _activeTargetRt == null)
             return;
 
         LayoutCutoutAroundTarget();
         AnimateOutlineBob();
+    }
+
+    private bool TryCompleteInventoryStep()
+    {
+        if (_activeStep == null || !_cutoutReady)
+            return false;
+
+        if (_activeStep.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryButton)
+        {
+            var panel = FindInventoryPanel();
+            if (panel != null && panel.IsPanelOpen)
+            {
+                CompleteActiveStep();
+                return true;
+            }
+        }
+        else if (_activeStep.targetKind == TutorialUIHighlightStepSO.TargetKind.QuestButton)
+        {
+            var quests = FindQuestsPanel();
+            if (quests != null && quests.IsPanelOpen)
+            {
+                CompleteActiveStep();
+                return true;
+            }
+        }
+        else if (_activeStep.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryItem)
+        {
+            var quests = RacingQuestUnlockManager.Instance;
+            if (quests != null && quests.IsItemEquipped(_activeStep.questItem))
+            {
+                CompleteActiveStep();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static RacingRunInventoryPanelUI FindInventoryPanel()
+    {
+        return FindObjectOfType<RacingRunInventoryPanelUI>(true);
+    }
+
+    private static RacingQuestsPanelUI FindQuestsPanel()
+    {
+        return FindObjectOfType<RacingQuestsPanelUI>(true);
+    }
+
+    private static void HideMenuPanels()
+    {
+        var quests = FindQuestsPanel();
+        if (quests != null && quests.IsPanelOpen)
+            quests.HidePanel();
+        var inventory = FindInventoryPanel();
+        if (inventory != null && inventory.IsPanelOpen)
+            inventory.HidePanel();
     }
 
     private void SubscribeDialogue()
@@ -224,8 +283,17 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         // Highlight may already be gone (dismissAfterLineCount) — still drop the sort boost.
         ReleaseDialogueCanvasSortBoost();
 
-        if (steps == null) return;
-        if (_activeStep != null) return;
+        if (steps == null)
+        {
+            FlushViewOnlyFollowUp();
+            return;
+        }
+
+        if (_activeStep != null)
+        {
+            _playAfterViewOnly = null;
+            return;
+        }
 
         for (int i = 0; i < steps.Length; i++)
         {
@@ -234,9 +302,12 @@ public class TutorialUIHighlightCoach : MonoBehaviour
             if (step.startAfterSequence != completed) continue;
             if (!CanBeginStep(step)) continue;
 
+            _playAfterViewOnly = null;
             BeginStep(step);
             return;
         }
+
+        FlushViewOnlyFollowUp();
     }
 
     private static bool CanBeginStep(TutorialUIHighlightStepSO step)
@@ -253,6 +324,17 @@ public class TutorialUIHighlightCoach : MonoBehaviour
     private void BeginStep(TutorialUIHighlightStepSO step)
     {
         if (step == null) return;
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryItem &&
+            RacingQuestUnlockManager.Instance != null &&
+            RacingQuestUnlockManager.Instance.IsItemEquipped(step.questItem))
+        {
+            if (!string.IsNullOrEmpty(step.setFlagOnComplete))
+                NarrativeDirector.SetStoryFlag(step.setFlagOnComplete);
+            if (step.playOnClick != null && DialogueManager.Instance != null)
+                DialogueManager.Instance.PlaySequence(step.playOnClick);
+            return;
+        }
+
         if (_resolveRoutine != null)
             StopCoroutine(_resolveRoutine);
 
@@ -261,6 +343,11 @@ public class TutorialUIHighlightCoach : MonoBehaviour
 
         if (skillUI == null)
             skillUI = FindObjectOfType<RacingSkillUI>(true);
+
+        // Buttons stay hidden until this outline. Reveal them first so the hole
+        // can find them, and so they show up with the outline instead of earlier.
+        if (IsToolbarButtonStep(step))
+            HelpPatronProgress.RevealQuestInventoryButtons();
 
         if (TryResolveTarget(step, out RacingSkillUIEntry entry, out RectTransform targetRt))
         {
@@ -279,11 +366,11 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         _activeStep = step;
         _cutoutReady = false;
         ApplyStepVisuals(step);
-        ApplyDimRaycasts(!step.IsViewOnly);
+        ApplyDimRaycasts(StepBlocksOutsideClicks(step));
         MountOverlayForActiveDialogueIfNeeded(step);
 
         if (_bridgeDimImage != null)
-            _bridgeDimImage.color = step.dimColor;
+            _bridgeDimImage.color = StepDimColor(step);
         if (_bridgeDim != null)
             _bridgeDim.gameObject.SetActive(true);
 
@@ -339,6 +426,59 @@ public class TutorialUIHighlightCoach : MonoBehaviour
     {
         entry = null;
         targetRt = null;
+
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryButton)
+        {
+            if (skillUI == null) return false;
+            HideMenuPanels();
+            targetRt = skillUI.InventoryButtonRect;
+            return targetRt != null;
+        }
+
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.QuestButton)
+        {
+            if (skillUI == null) return false;
+            HideMenuPanels();
+            targetRt = skillUI.QuestButtonRect;
+            return targetRt != null;
+        }
+
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.QuestBoard)
+        {
+            var inventory = FindInventoryPanel();
+            if (inventory != null && inventory.IsPanelOpen)
+                inventory.HidePanel();
+            var questsPanel = FindQuestsPanel();
+            return questsPanel != null && questsPanel.TryGetBoardRect(out targetRt);
+        }
+
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryGuideItem)
+        {
+            var questsPanel = FindQuestsPanel();
+            if (questsPanel != null && questsPanel.IsPanelOpen)
+                questsPanel.HidePanel();
+            var panel = FindInventoryPanel();
+            return panel != null && panel.TryGetGuideItemRect(out targetRt);
+        }
+
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.CarSlot)
+        {
+            var questsPanel = FindQuestsPanel();
+            if (questsPanel != null && questsPanel.IsPanelOpen)
+                questsPanel.HidePanel();
+            var panel = FindInventoryPanel();
+            return panel != null && panel.TryGetCarSlotRect(out targetRt);
+        }
+
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryItem)
+        {
+            var quests = RacingQuestUnlockManager.Instance;
+            if (quests != null && quests.IsItemEquipped(step.questItem))
+                return false;
+            var panel = FindInventoryPanel();
+            return panel != null && panel.TryGetItemButtonRect(step.questItem, out targetRt);
+        }
+
         if (skillUI == null) return false;
 
         switch (step.targetKind)
@@ -376,7 +516,7 @@ public class TutorialUIHighlightCoach : MonoBehaviour
             entry.Hovered += OnHighlightedEntryHovered;
 
         ApplyStepVisuals(step);
-        ApplyDimRaycasts(!step.IsViewOnly);
+        ApplyDimRaycasts(StepBlocksOutsideClicks(step));
         MountOverlayForActiveDialogueIfNeeded(step);
         _overlayRoot.gameObject.SetActive(true);
 
@@ -388,10 +528,19 @@ public class TutorialUIHighlightCoach : MonoBehaviour
             _outline.gameObject.SetActive(true);
 
         _cutoutReady = true;
+        if (entry != null)
+            skillUI?.FrameNodeInView(targetRt);
         LayoutCutoutAroundTarget();
         LiftTargetAboveDim(targetRt, step);
 
         skillUI?.SetTutorialInputLock(true);
+        // Keep the open skill card (name, description, level, cost) up under the outline.
+        if (IsToolbarButtonStep(step))
+            skillUI?.SetTutorialDetailPinned(true);
+        bool inventoryButtonStep = step.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryButton;
+        bool questButtonStep = step.targetKind == TutorialUIHighlightStepSO.TargetKind.QuestButton;
+        skillUI?.SetTutorialInventoryAllowed(inventoryButtonStep);
+        skillUI?.SetTutorialQuestAllowed(questButtonStep);
         GameplayUIInputGuard.IsTutorialHighlightActive = true;
 
         if (verboseDebug)
@@ -441,6 +590,8 @@ public class TutorialUIHighlightCoach : MonoBehaviour
             Debug.Log($"[TutorialUIHighlightCoach] Step complete: '{step.name}'");
     }
 
+    private DialogueSequenceSO _playAfterViewOnly;
+
     private void CompleteViewOnlyStep()
     {
         var step = _activeStep;
@@ -452,8 +603,28 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         if (!string.IsNullOrEmpty(step.setFlagOnComplete))
             NarrativeDirector.SetStoryFlag(step.setFlagOnComplete);
 
+        // Play the follow-up after HandleSequenceCompleting drops the dialogue-canvas boost,
+        // so the next hole is not sorted back under the skill tree.
+        if (step.playOnClick != null)
+            _playAfterViewOnly = step.playOnClick;
+
         if (verboseDebug)
             Debug.Log($"[TutorialUIHighlightCoach] View-only step ended: '{step.name}'");
+    }
+
+    private void FlushViewOnlyFollowUp()
+    {
+        if (_playAfterViewOnly == null || _activeStep != null)
+            return;
+        if (DialogueManager.Instance == null)
+        {
+            _playAfterViewOnly = null;
+            return;
+        }
+
+        DialogueSequenceSO next = _playAfterViewOnly;
+        _playAfterViewOnly = null;
+        DialogueManager.Instance.PlaySequence(next);
     }
 
     private void ClearActiveHighlight()
@@ -488,6 +659,7 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         if (_bridgeDim != null)
             _bridgeDim.gameObject.SetActive(false);
 
+        skillUI?.SetTutorialInventoryAllowed(false);
         skillUI?.SetTutorialInputLock(false);
         GameplayUIInputGuard.IsTutorialHighlightActive = false;
     }
@@ -499,6 +671,8 @@ public class TutorialUIHighlightCoach : MonoBehaviour
     {
         RestoreLiftedTarget();
         if (targetRt == null || step == null || !step.IsViewOnly) return;
+        // The quest card is large. Lifting it above the dialogue canvas would cover the lines.
+        if (step.targetKind == TutorialUIHighlightStepSO.TargetKind.QuestBoard) return;
 
         _liftedTargetRt = targetRt;
         _liftedTargetCanvas = targetRt.GetComponent<Canvas>();
@@ -665,9 +839,33 @@ public class TutorialUIHighlightCoach : MonoBehaviour
         _boostedDialogueCanvas = null;
     }
 
+    static bool IsToolbarButtonStep(TutorialUIHighlightStepSO step)
+    {
+        return step != null &&
+               (step.targetKind == TutorialUIHighlightStepSO.TargetKind.QuestButton ||
+                step.targetKind == TutorialUIHighlightStepSO.TargetKind.InventoryButton);
+    }
+
+    /// <summary>
+    /// Quest and inventory outlines only draw the yellow box. A dark curtain here
+    /// covers the skill names, levels, and costs, and it also eats the first click.
+    /// </summary>
+    static bool StepBlocksOutsideClicks(TutorialUIHighlightStepSO step)
+    {
+        return step != null && !step.IsViewOnly && !IsToolbarButtonStep(step);
+    }
+
+    static Color StepDimColor(TutorialUIHighlightStepSO step)
+    {
+        Color dim = step != null ? step.dimColor : new Color(0.05f, 0.05f, 0.05f, 0.92f);
+        if (IsToolbarButtonStep(step))
+            dim.a = 0f;
+        return dim;
+    }
+
     private void ApplyStepVisuals(TutorialUIHighlightStepSO step)
     {
-        Color dim = step.dimColor;
+        Color dim = StepDimColor(step);
         if (_dimLeftImage) _dimLeftImage.color = dim;
         if (_dimRightImage) _dimRightImage.color = dim;
         if (_dimTopImage) _dimTopImage.color = dim;

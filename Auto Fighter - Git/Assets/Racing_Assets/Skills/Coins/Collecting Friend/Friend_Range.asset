@@ -15,7 +15,7 @@ MonoBehaviour:
   type: 4910
   displayName: Coin Compadre Range
   description: Increases the range of how far your compadre can detect coins by .5!
-  maxLevel: 10
+  maxLevel: 5
   baseCost: 7
   costPerLevel: 7
   mode: 0

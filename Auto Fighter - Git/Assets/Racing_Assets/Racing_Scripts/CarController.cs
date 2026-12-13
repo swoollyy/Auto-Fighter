@@ -2419,9 +2419,6 @@ public class CarController : MonoBehaviour
         // Stay out of this path while _inCrash so a post-fuel hit can still fling.
         if (isOutOfFuel && !_inCrash)
         {
-            if (rb != null)
-                rb.freezeRotation = false;
-
             if (carCollider != null)
             {
                 SampleGroundAndUpdateMultipliers();
@@ -2444,10 +2441,24 @@ public class CarController : MonoBehaviour
             UpdateSteeringInputFixed();
             _airborneForTricks = CanUseAirborneControls();
             bool upright = CanTurnOutOfFuel();
+            bool groundedForTurn = carCollider != null && CheckIfGrounded();
+            // A hard knock may still tumble. While the wheels are down, lock rotation
+            // the same way fueled driving does so the turn is scripted, not a slide.
+            bool knocked = rb != null && rb.angularVelocity.magnitude > 2.2f;
+            if (rb != null)
+            {
+                if (groundedForTurn && upright && !knocked)
+                {
+                    rb.angularVelocity = Vector3.zero;
+                    rb.freezeRotation = true;
+                }
+                else
+                    rb.freezeRotation = false;
+            }
+
             if (upright)
                 HandleSteering();
 
-            bool knocked = rb != null && rb.angularVelocity.magnitude > 2.2f;
             if (upright && !knocked)
                 SettleOutOfFuelOrientation(Time.fixedDeltaTime);
 
@@ -3448,7 +3459,13 @@ public class CarController : MonoBehaviour
         var npc = other.GetComponentInParent<NPCTrafficCar>();
         if (npc != null) return npc.transform;
         var creature = other.GetComponentInParent<TrackCreature>();
-        if (creature != null) return creature.transform;
+        if (creature != null)
+        {
+            // The critter that sprints away is not a near-miss. Passing it was firing close calls.
+            if (creature.BehaviorType == CreatureBehaviorType.Scared)
+                return null;
+            return creature.transform;
+        }
         var cross = other.GetComponentInParent<CrossTrackObstacle>();
         if (cross != null) return cross.transform;
         var shuttle = other.GetComponentInParent<ShuttleTrackObstacle>();
@@ -5866,9 +5883,10 @@ public class CarController : MonoBehaviour
             Vector3 landingUp = ResolveGroundUp(GetGroundCastOrigin(), landingPredictDistance, out _);
             if (landingUp.sqrMagnitude > 1e-8f)
                 targetUp = landingUp.normalized;
+            alignRate *= 0.45f;
         }
 
-        AlignToUpVectorPreserveYaw(targetUp, alignRate * 0.45f, dt);
+        AlignToUpVectorPreserveYaw(targetUp, alignRate, dt);
     }
 
     /// <summary>
@@ -5914,45 +5932,46 @@ public class CarController : MonoBehaviour
             CancelPlanarDrag(effectiveDrag);
         }
 
-        // Only a held turn redirects travel. An always-on slerp was turning
-        // pad, ramp, and obstacle bumps into a shove along the nose.
+        // Same grip as coasting with fuel: velocity stays on the nose while turning
+        // and the moment the stick is released. Stopping that grip on release was the slide.
         if (!enableSteerTraction || _currentIceHandling < 0.35f)
+        {
+            _steerTractionBlend = 0f;
             return;
-        if (Mathf.Abs(steeringInput) < 0.12f)
-            return;
+        }
 
         Vector3 flatForward = new Vector3(transform.forward.x, 0f, transform.forward.z);
-        if (flatForward.sqrMagnitude < 1e-6f) return;
-        flatForward.Normalize();
-        Vector3 vel = rb.velocity;
-        Vector3 flatVel = new Vector3(vel.x, 0f, vel.z);
-
-        if (flatVel.sqrMagnitude <= minSpeedForSteerTraction * minSpeedForSteerTraction)
+        Vector3 flatVel = new Vector3(rb.velocity.x, 0f, rb.velocity.z);
+        bool reversing = flatForward.sqrMagnitude > 1e-6f
+            && flatVel.sqrMagnitude > 0.25f
+            && Vector3.Dot(flatVel, flatForward) < 0f;
+        if (reversing)
+        {
+            _steerTractionBlend = 0f;
             return;
+        }
 
-        // When reversing, align travel to the rear of the car — never Slerp toward the nose
-        // (that flips velocity 180° and feels like random spin-outs).
-        Vector3 alignTarget = flatForward;
-        if (Vector3.Dot(flatVel, flatForward) < 0f)
-            alignTarget = -flatForward;
+        // Pads and steep ramps still grip the turn, but they do not get the extra
+        // nose shove. That shove was launching a coasting car off the lip.
+        bool unsafeSurface = _onBoostSurface || _onBoostRamp || IsSteepDriveSurface();
+        float blendSpeed = _steerTractionBlend < 1f ? steerTractionBlendIn : steerTractionBlendOut;
+        _steerTractionBlend = Mathf.MoveTowards(_steerTractionBlend, 1f, blendSpeed * Time.fixedDeltaTime);
+        if (_steerTractionBlend > 0.0001f)
+            ApplySteerRollingTraction(applyRollingAccel: !unsafeSurface);
+    }
 
-        float t = steerTractionReorientRate * Mathf.Clamp01(_currentIceHandling) * Time.fixedDeltaTime;
-        Vector3 blendedDir = Vector3.Slerp(flatVel.normalized, alignTarget, t).normalized;
-
-        Vector3 fwdComp = alignTarget * Vector3.Dot(flatVel, alignTarget);
-        Vector3 lateral = flatVel - fwdComp;
-        lateral *= Mathf.Exp(-lateralFrictionWhileSteering * Time.fixedDeltaTime);
-
-        float mag = (fwdComp + lateral).magnitude;
-        Vector3 newFlat = blendedDir * mag;
-        rb.velocity = new Vector3(newFlat.x, vel.y, newFlat.z);
+    private bool IsSteepDriveSurface()
+    {
+        if (_lastStableGroundNormal.sqrMagnitude < 1e-8f)
+            return false;
+        return _lastStableGroundNormal.normalized.y < 0.8f;
     }
 
     /// <summary>
     /// Pulls planar velocity onto the nose while turning. Strength comes from
     /// <see cref="_steerTractionBlend"/> (full while coasting, reduced while accelerating).
     /// </summary>
-    private void ApplySteerRollingTraction()
+    private void ApplySteerRollingTraction(bool applyRollingAccel = true)
     {
         if (Time.time < _fallingTreeSlideUntil) return;
         if (Time.time < _beastStrikeLaunchUntil) return;
@@ -5989,7 +6008,8 @@ public class CarController : MonoBehaviour
         if (_onIceSurface && !applySteerRollingAccelOnIce)
             coastMul = 0f;
 
-        rb.AddForce(alignTarget * (steerRollingAccel * coastMul * _steerTractionBlend), ForceMode.Acceleration);
+        if (applyRollingAccel)
+            rb.AddForce(alignTarget * (steerRollingAccel * coastMul * _steerTractionBlend), ForceMode.Acceleration);
     }
 
     private void HandleSteering()
@@ -8305,7 +8325,7 @@ public class CarController : MonoBehaviour
     }
 
     /// <summary>
-    /// Pads, ramps, grapple, and the other speed boosts. Landing from the air does not turn this on.
+    /// Pads, ramps, and speed boosts other than the grapple rope. Landing from the air does not turn this on.
     /// </summary>
     private bool WantsSpeedDepthOfField()
     {
@@ -8319,13 +8339,12 @@ public class CarController : MonoBehaviour
         if (_inCrash || _flipMashActive || _isReorienting)
             return false;
 
-        if (_isBoosting || _boostOverrideActive || HasAnySpeedBoost)
+        // Grapple has its own lens. Its rope boost must not hold depth of field.
+        if (_isBoosting || _boostOverrideActive || HasSpeedBoostOtherThan(GrappleHook.SpeedBoostId))
             return true;
         if (_onBoostSurface)
             return true;
-
-        GrappleHook hook = GetComponent<GrappleHook>();
-        return hook != null && hook.WantsBoostPresentation;
+        return false;
     }
 
     private bool IsBoostLensFlareActive()
@@ -12574,6 +12593,11 @@ public class CarController : MonoBehaviour
 
     /// <summary>True when the Drift skill is unlocked, or drift unlock is not required.</summary>
     public bool IsDriftUnlocked => driftUnlocked;
+    public bool IsBoostUnlocked => boostUnlocked;
+    public float BoostCooldownRemaining => Mathf.Max(0f, _boostCooldownTimer);
+    public float BoostCooldownDuration => Mathf.Max(0.01f, boostCooldown);
+    public float DriftBoostCooldownRemaining => Mathf.Max(0f, _driftBoostCooldownTimer);
+    public float DriftBoostCooldownDuration => Mathf.Max(0.01f, driftBoostCooldown);
 
     /// <summary>
     /// Current left/right steer strength 0–1 (smoothed gameplay steer). Used by camera lag tightening.
@@ -12901,6 +12925,17 @@ public class CarController : MonoBehaviour
     /// Returns true if any speed boost is currently active.
     /// </summary>
     public bool HasAnySpeedBoost => _activeSpeedBoosts.Count > 0;
+
+    /// <summary>True when a speed boost other than <paramref name="ignoredId"/> is running.</summary>
+    public bool HasSpeedBoostOtherThan(string ignoredId)
+    {
+        for (int i = 0; i < _activeSpeedBoosts.Count; i++)
+        {
+            if (_activeSpeedBoosts[i].id != ignoredId)
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// Public property to check if close call boost is specifically active.

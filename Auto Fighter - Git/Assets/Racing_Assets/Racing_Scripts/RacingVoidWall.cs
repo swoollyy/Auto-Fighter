@@ -29,24 +29,24 @@ public class RacingVoidWall : MonoBehaviour
     [SerializeField, Min(4f)] private float shortcutMinAlongJump = 10f;
 
     [Header("Chase")]
-    [Tooltip("At max follow offset, wall speed as a multiple of the player's speed. 1 = match the player; never above 1.")]
-    [SerializeField, Range(0.2f, 1f)] private float chaseSpeedMulAtMaxOffset = .94f;
+    [Tooltip("At max follow offset, wall speed as a multiple of the player's speed. Strictly below 1 so a moving car stays ahead.")]
+    [SerializeField, Range(0.2f, 0.999f)] private float chaseSpeedMulAtMaxOffset = 0.985f;
     [Tooltip("When the wall is almost on the car. Below 1 lets you outrun it back toward max offset.")]
-    [SerializeField, Range(0.2f, 1f)] private float chaseSpeedMulWhenClose = 0.92f;
-    [Tooltip("At max offset while crashed / recovering. 1 = match; never above 1.")]
-    [SerializeField, Range(0.2f, 1f)] private float crashChaseSpeedMulAtMaxOffset = .95f;
+    [SerializeField, Range(0.2f, 0.999f)] private float chaseSpeedMulWhenClose = 0.97f;
+    [Tooltip("At max offset while crashed / recovering. Strictly below 1.")]
+    [SerializeField, Range(0.2f, 0.999f)] private float crashChaseSpeedMulAtMaxOffset = .95f;
     [Tooltip("When close while crashed / recovering.")]
-    [SerializeField, Range(0.2f, 1f)] private float crashChaseSpeedMulWhenClose = 0.85f;
-    [Tooltip("Extra wall speed multiplier while on grass. 1 = no extra; 1.25 = 25% faster than the normal chase.")]
-    [SerializeField, Min(1f)] private float grassChaseSpeedMul = 2.75f;
-    [Tooltip("While the car is still slowed from a drive-through hit, the wall moves this many times faster.")]
+    [SerializeField, Range(0.2f, 0.999f)] private float crashChaseSpeedMulWhenClose = 0.85f;
+    [Tooltip("Raises the absolute catch-up floor while on grass. The wall still stays under a moving car.")]
+    [SerializeField, Min(1f)] private float grassChaseSpeedMul = 3.5f;
+    [Tooltip("Raises the absolute catch-up floor while the car is still slowed from a drive-through hit.")]
     [SerializeField, Min(1f)] private float softCrashChaseSpeedMul = 2f;
-    [Tooltip("Wall speed multiplier while the tank is empty and the car is still coasting. 1.35 = 35% faster than the normal chase.")]
-    [SerializeField, Min(1f)] private float outOfFuelChaseSpeedMul = 1.7f;
+    [Tooltip("Raises the absolute catch-up floor while the tank is empty. The wall still stays under a moving car.")]
+    [SerializeField, Min(1f)] private float outOfFuelChaseSpeedMul = 2.5f;
     [Tooltip("Minimum close speed (m/s) at max offset while the car is slow or stopped.")]
-    [SerializeField, Min(0.1f)] private float catchupAtMaxOffset = 3.6f;
+    [SerializeField, Min(0.1f)] private float catchupAtMaxOffset = 11f;
     [Tooltip("Minimum close speed (m/s) when the wall is already near the car.")]
-    [SerializeField, Min(0.1f)] private float catchupWhenClose = 2.5f;
+    [SerializeField, Min(0.1f)] private float catchupWhenClose = 7.5f;
     [Tooltip("Minimum close speed (m/s) at max offset while crashed / recovering.")]
     [SerializeField, Min(0.1f)] private float crashCatchupAtMaxOffset = 5f;
     [Tooltip("Minimum close speed (m/s) when close while crashed / recovering.")]
@@ -57,8 +57,12 @@ public class RacingVoidWall : MonoBehaviour
     [SerializeField, Min(0f)] private float runEndSurgeLeadOverPlayer = 4f;
         
     [Header("Look / Hear")]
-    [Tooltip("Along-track meters behind the car before the void loop may start. About 8m lines up with the goo iris becoming visible. A few meters of off-center catch-up stays silent.")]
-    [SerializeField, Min(2f)] private float audioStartGap = 8f;
+    [Tooltip("Fallback along-track gap (m) for screen goo / iris only when CameraFollow is missing. Live trigger is CameraFollow.VoidWallCameraCompress01 (chase cam starts zooming in).")]
+    [SerializeField, Min(1f)] private float screenGooStartGap = 6f;
+    [Tooltip("CameraFollow void-wall compress (0–1) that arms screen goo / iris. Matches the moment the chase cam starts easing closer.")]
+    [SerializeField, Range(0.005f, 0.2f)] private float screenGooCameraPullArm = 0.02f;
+    [Tooltip("Along-track meters behind the car before the void loop may start. Independent of screen goo. A few meters of off-center catch-up stays silent.")]
+    [SerializeField, Min(2f)] private float audioStartGap = 9.5f;
     [Tooltip("Extra meters the gap must open before the loop stops, so riding the edge of the start gap does not retrigger it every steer.")]
     [SerializeField, Min(0.25f)] private float audioReleasePadding = 1.25f;
     [Tooltip("Intensity and Proximity when the loop first becomes audible. 0 = silent at the start gap, then both rise to 1 as the wall reaches the car.")]
@@ -339,6 +343,8 @@ public class RacingVoidWall : MonoBehaviour
         _killed = false;
         _dismissedForWin = false;
         _smoothedScreenProx = 0f;
+        _screenGooFromCameraArmed = false;
+        _screenGooArmedStartGap = 0f;
         _runEndSurging = false;
         _maxForwardAlong = 0f;
         _voidAlong = -followOffset;
@@ -385,6 +391,8 @@ public class RacingVoidWall : MonoBehaviour
         _runEndSurging = false;
         _killed = false;
         _smoothedScreenProx = 0f;
+        _screenGooFromCameraArmed = false;
+        _screenGooArmedStartGap = 0f;
         _audioLatched = false;
         StopPersist(immediate: true);
         SetVisualActive(false);
@@ -467,7 +475,13 @@ public class RacingVoidWall : MonoBehaviour
 
         UpdatePlayerAlongSpeed(playerAlong, dt);
 
-        if (_runEndSurging || _armed)
+        // RUN X / day card (and any line over it) locks driving. The wall stays parked
+        // until that gate lifts — same moment GameManager unlocks the car.
+        if (ShouldHoldChaseForRunStart())
+        {
+            _voidAlong = playerAlong - followOffset;
+        }
+        else if (_runEndSurging || _armed)
             AdvanceChase(playerAlong, dt);
         else
         {
@@ -486,10 +500,35 @@ public class RacingVoidWall : MonoBehaviour
         UpdateAudio(playerAlong);
         ApplyVoidTvStatic();
 
-        if ((_armed || _runEndSurging)
+        if (!ShouldHoldChaseForRunStart()
+            && (_armed || _runEndSurging)
             && playerAlong < _voidAlong - killPenetration
             && !IsCuttingTowardLaterRoad())
             TryKill();
+    }
+
+    /// <summary>
+    /// True while <see cref="RunStartIntroUI"/> owns the screen, or while the car is still
+    /// externally locked for that intro. Finish-portal / run-end locks do not count.
+    /// </summary>
+    private bool ShouldHoldChaseForRunStart()
+    {
+        if (_runEndSurging || _killed)
+            return false;
+
+        if (IsRunIntroPlaying()
+            || RunStartIntroUI.IsCardShowing
+            || RunStartIntroUI.IsHeldForDialogue)
+            return true;
+
+        var gm = GameManager_Racing.Instance;
+        if (gm != null && gm.RunEnded)
+            return false;
+
+        if (_carController == null && _car != null)
+            _carController = _car.GetComponent<CarController>()
+                             ?? _car.GetComponentInParent<CarController>();
+        return _carController != null && _carController.IsExternalInputLocked;
     }
 
     /// <summary>
@@ -861,21 +900,23 @@ public class RacingVoidWall : MonoBehaviour
         float speedMul = crashed
             ? Mathf.Lerp(crashChaseSpeedMulWhenClose, crashChaseSpeedMulAtMaxOffset, far01)
             : Mathf.Lerp(chaseSpeedMulWhenClose, chaseSpeedMulAtMaxOffset, far01);
-        speedMul = Mathf.Min(1f, speedMul);
+        // A moving car always keeps a lead. Penalties only raise the slow/stop catch-up floor.
+        speedMul = Mathf.Min(0.99f, speedMul);
         float minCatchup = crashed
             ? Mathf.Lerp(crashCatchupWhenClose, crashCatchupAtMaxOffset, far01)
             : Mathf.Lerp(catchupWhenClose, catchupAtMaxOffset, far01);
 
+        float grassTarget = ResolveGrassChaseMul(playerAlong);
+        _smoothedGrassChaseMul = Mathf.MoveTowards(_smoothedGrassChaseMul, grassTarget, dt * 2.2f);
+        minCatchup *= _smoothedGrassChaseMul;
+        if (IsSoftCrashSpeedLoss())
+            minCatchup *= softCrashChaseSpeedMul;
+        if (IsPlayerOutOfFuel())
+            minCatchup *= Mathf.Max(1f, outOfFuelChaseSpeedMul);
+
         float wallSpeed = playerSpeed * speedMul;
         if (playerSpeed < minCatchup)
             wallSpeed = minCatchup;
-        float grassTarget = ResolveGrassChaseMul(playerAlong);
-        _smoothedGrassChaseMul = Mathf.MoveTowards(_smoothedGrassChaseMul, grassTarget, dt * 2.2f);
-        wallSpeed *= _smoothedGrassChaseMul;
-        if (IsSoftCrashSpeedLoss())
-            wallSpeed *= softCrashChaseSpeedMul;
-        if (IsPlayerOutOfFuel())
-            wallSpeed *= Mathf.Max(1f, outOfFuelChaseSpeedMul);
         _voidAlong += wallSpeed * dt;
 
         // Catch up along the spline if the player pulled ahead — never teleport across grass.
@@ -950,12 +991,56 @@ public class RacingVoidWall : MonoBehaviour
             || _carController.IsFlipMashActive;
     }
 
+    private CameraFollow _cameraFollow;
+    private bool _screenGooFromCameraArmed;
+    private float _screenGooArmedStartGap;
+
+    private CameraFollow ResolveCameraFollow()
+    {
+        if (_cameraFollow == null)
+            _cameraFollow = FindObjectOfType<CameraFollow>(true);
+        return _cameraFollow;
+    }
+
     private float GetCloseness01(float playerAlong)
     {
         float gap = playerAlong - _voidAlong;
         // 1 when the player is at/inside the kill plane so screen goo finishes as you die.
         float end = -Mathf.Max(0.01f, killPenetration);
-        return Mathf.InverseLerp(Mathf.Max(0.01f, followOffset), end, gap);
+
+        var follow = ResolveCameraFollow();
+        if (follow == null)
+        {
+            // No chase cam: keep the old fixed-gap fallback.
+            float fallbackStart = Mathf.Clamp(screenGooStartGap, 1f, Mathf.Max(1.01f, followOffset - 0.25f));
+            return Mathf.InverseLerp(fallbackStart, end, gap);
+        }
+
+        float camPull = follow.VoidWallCameraCompress01;
+        float arm = Mathf.Clamp(screenGooCameraPullArm, 0.005f, 0.2f);
+
+        // Arm the first frame the void barrier asks the chase cam to zoom closer.
+        if (camPull >= arm)
+        {
+            if (!_screenGooFromCameraArmed)
+            {
+                _screenGooFromCameraArmed = true;
+                _screenGooArmedStartGap = Mathf.Max(gap, end + 0.25f);
+            }
+        }
+        else if (_screenGooFromCameraArmed && gap > Mathf.Max(1f, _screenGooArmedStartGap * 0.85f))
+        {
+            // Wall fell back far enough that the cam stopped compressing — release iris start.
+            _screenGooFromCameraArmed = false;
+            _screenGooArmedStartGap = 0f;
+            return 0f;
+        }
+
+        if (!_screenGooFromCameraArmed)
+            return 0f;
+
+        float start = Mathf.Max(_screenGooArmedStartGap, end + 0.01f);
+        return Mathf.InverseLerp(start, end, gap);
     }
 
     private void ApplyClosenessMotion(float closeness, bool crashed)
@@ -1243,18 +1328,14 @@ public class RacingVoidWall : MonoBehaviour
         float lookDot = Vector3.Dot(lookFwd, towardVoid);
         float lookAmount = LookAmountFromDot(lookDot);
 
-        // Halfway between the old ~11m trigger (iris barely on screen, heard on
-        // every dodge) and the 5m trigger (wall already on you). ~8m is when
-        // the goo iris is visibly closing in.
-        float follow = Mathf.Max(0.01f, followOffset);
-        float end = -Mathf.Max(0.01f, killPenetration);
-        float smoothedGap = Mathf.Lerp(follow, end, Mathf.Clamp01(_smoothedScreenProx));
+        // Use the real along-track gap, not screen-goo proximity. Goo starts at 6m;
+        // the loop should be allowed a bit earlier than that without matching the old 14m iris.
+        float rawGap = Mathf.Max(0f, playerAlong - _voidAlong);
         float startGap = Mathf.Max(2f, audioStartGap);
         float releaseGap = startGap + Mathf.Max(0.25f, audioReleasePadding);
-        bool closeEnough = _audioLatched ? smoothedGap <= releaseGap : smoothedGap <= startGap;
+        bool closeEnough = _audioLatched ? rawGap <= releaseGap : rawGap <= startGap;
         _audioLatched = closeEnough;
 
-        float rawGap = Mathf.Max(0f, playerAlong - _voidAlong);
         if (!closeEnough || (hearRange > 0.01f && rawGap >= hearRange))
         {
             _audioLatched = false;
@@ -1263,7 +1344,7 @@ public class RacingVoidWall : MonoBehaviour
         }
 
         // 0 at the start gap, 1 when the wall reaches the car. Look still carries facing.
-        float closenessIn = Mathf.Clamp01(Mathf.InverseLerp(startGap, 0f, smoothedGap));
+        float closenessIn = Mathf.Clamp01(Mathf.InverseLerp(startGap, 0f, rawGap));
         float distance = Mathf.Lerp(audioProximityAtMaxOffset, 1f, closenessIn);
         float fadeIn = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(closenessIn / 0.28f));
         float proximity = Mathf.Clamp01(distance * fadeIn);
@@ -1845,6 +1926,8 @@ public class RacingVoidWall : MonoBehaviour
     private void ClearVoidTvStatic()
     {
         _smoothedScreenProx = 0f;
+        _screenGooFromCameraArmed = false;
+        _screenGooArmedStartGap = 0f;
         if (_tv == null)
             _tv = FindObjectOfType<VintageTVController>(true);
         _tv?.SetVoidProximity01(0f);

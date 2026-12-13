@@ -15,12 +15,14 @@ MonoBehaviour:
   authoringColorReference: {r: 0.8018868, g: 0.8018868, b: 0.8018868, a: 1}
   lines:
   - speakerTag: 3
-    speakerName: <color=#ECB400><link="wave:.5">The Taskmaster</link>
+    speakerName: <color=#ECB400><link="wave:.5">???</link>
     text: <color=#CDCDCD><link="jitter:amp=2,spd=5">H.. <link=hold:.5> heyy.... </link></link></color>
     portrait: {fileID: 0}
     delayBeforeShow: 0
     autoAdvance: 0
     autoAdvanceSeconds: 0
+    promptPlayerChoice: 0
+    choices: []
   setStoryFlagOnComplete: taskmaster_pickup_shown
   pauseGameWhilePlaying: 1
   keepGameCanvasVisibleWhilePlaying: 0

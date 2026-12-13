@@ -166,6 +166,7 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         PlayerPrefs.DeleteKey(KeyForcefieldItemOwned);
         PlayerPrefs.DeleteKey(KeyTurretItemOwned);
         PlayerPrefs.DeleteKey(KeyGrappleItemOwned);
+        NarrativeDirector.ClearMenuGuidePrefs();
         PlayerPrefs.Save();
 
         // If testing overrides are enabled in inspector, immediately re-apply them
@@ -305,13 +306,13 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         switch (unlockSkillType)
         {
             case SkillType.ForcefieldUnlock:
-                if (!_forcefieldItemOwned) { _forcefieldItemOwned = true; changed = true; }
+                if (!_forcefieldItemOwned) { _forcefieldItemOwned = true; changed = true; AttentionStarBadge.NotifyNewItem(RacingQuestRunItem.Forcefield); }
                 break;
             case SkillType.TurretUnlock:
-                if (!_turretItemOwned) { _turretItemOwned = true; changed = true; }
+                if (!_turretItemOwned) { _turretItemOwned = true; changed = true; AttentionStarBadge.NotifyNewItem(RacingQuestRunItem.Turret); }
                 break;
             case SkillType.GrappleHookUnlock:
-                if (!_grappleItemOwned) { _grappleItemOwned = true; changed = true; }
+                if (!_grappleItemOwned) { _grappleItemOwned = true; changed = true; AttentionStarBadge.NotifyNewItem(RacingQuestRunItem.GrappleHook); }
                 break;
         }
 
@@ -403,21 +404,33 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         {
             _forcefieldUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.Forcefield);
-            if (fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.Forcefield);
+            if (fireEvents)
+            {
+                OnQuestUnlocked?.Invoke(RacingQuestType.Forcefield);
+                AttentionStarBadge.NotifyQuestCompleted();
+            }
         }
 
         if (turretNow && !_turretUnlocked)
         {
             _turretUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.Turret);
-            if (fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.Turret);
+            if (fireEvents)
+            {
+                OnQuestUnlocked?.Invoke(RacingQuestType.Turret);
+                AttentionStarBadge.NotifyQuestCompleted();
+            }
         }
 
         if (grappleNow && !_grappleUnlocked)
         {
             _grappleUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.GrappleHook);
-            if (fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.GrappleHook);
+            if (fireEvents)
+            {
+                OnQuestUnlocked?.Invoke(RacingQuestType.GrappleHook);
+                AttentionStarBadge.NotifyQuestCompleted();
+            }
         }
 
         EnsureUnlockedItemOrderConsistency();
@@ -440,7 +453,11 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         if (testAutoCompleteForcefieldQuest)
         {
             _forcefieldCrashes = Mathf.Max(_forcefieldCrashes, Mathf.Max(1, tuning.forcefieldCrashesRequired));
-            if (!_forcefieldUnlocked && fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.Forcefield);
+            if (!_forcefieldUnlocked && fireEvents)
+            {
+                OnQuestUnlocked?.Invoke(RacingQuestType.Forcefield);
+                AttentionStarBadge.NotifyQuestCompleted();
+            }
             _forcefieldUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.Forcefield);
             if (fireEvents) OnQuestProgressChanged?.Invoke(RacingQuestType.Forcefield);
@@ -450,7 +467,11 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         if (testAutoCompleteTurretQuest)
         {
             _turretMashCompletions = Mathf.Max(_turretMashCompletions, Mathf.Max(1, tuning.turretMashCompletionsRequired));
-            if (!_turretUnlocked && fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.Turret);
+            if (!_turretUnlocked && fireEvents)
+            {
+                OnQuestUnlocked?.Invoke(RacingQuestType.Turret);
+                AttentionStarBadge.NotifyQuestCompleted();
+            }
             _turretUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.Turret);
             if (fireEvents) OnQuestProgressChanged?.Invoke(RacingQuestType.Turret);
@@ -460,7 +481,11 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         if (testAutoCompleteGrappleQuest)
         {
             _grappleCoinsCollected = Mathf.Max(_grappleCoinsCollected, Mathf.Max(1, tuning.coinFriendCoinsCollectedRequired));
-            if (!_grappleUnlocked && fireEvents) OnQuestUnlocked?.Invoke(RacingQuestType.GrappleHook);
+            if (!_grappleUnlocked && fireEvents)
+            {
+                OnQuestUnlocked?.Invoke(RacingQuestType.GrappleHook);
+                AttentionStarBadge.NotifyQuestCompleted();
+            }
             _grappleUnlocked = true;
             AddUnlockedItemIfMissing(RacingQuestRunItem.GrappleHook);
             if (fireEvents) OnQuestProgressChanged?.Invoke(RacingQuestType.GrappleHook);
@@ -634,9 +659,9 @@ public sealed class RacingQuestUnlockManager : MonoBehaviour
         if (skillMgr == null) return;
 
         bool changed = false;
-        if (!_forcefieldItemOwned && skillMgr.GetLevel(SkillType.ForcefieldUnlock) > 0) { _forcefieldItemOwned = true; changed = true; }
-        if (!_turretItemOwned && skillMgr.GetLevel(SkillType.TurretUnlock) > 0) { _turretItemOwned = true; changed = true; }
-        if (!_grappleItemOwned && skillMgr.GetLevel(SkillType.GrappleHookUnlock) > 0) { _grappleItemOwned = true; changed = true; }
+        if (!_forcefieldItemOwned && skillMgr.GetLevel(SkillType.ForcefieldUnlock) > 0) { _forcefieldItemOwned = true; changed = true; AttentionStarBadge.NotifyNewItem(RacingQuestRunItem.Forcefield); }
+        if (!_turretItemOwned && skillMgr.GetLevel(SkillType.TurretUnlock) > 0) { _turretItemOwned = true; changed = true; AttentionStarBadge.NotifyNewItem(RacingQuestRunItem.Turret); }
+        if (!_grappleItemOwned && skillMgr.GetLevel(SkillType.GrappleHookUnlock) > 0) { _grappleItemOwned = true; changed = true; AttentionStarBadge.NotifyNewItem(RacingQuestRunItem.GrappleHook); }
         if (changed) SaveState();
     }
 }

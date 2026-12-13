@@ -132,6 +132,9 @@ public class UIManager_Racing : MonoBehaviour
     [Header("Controller UI")]
     [SerializeField] private bool usePlayStationSymbols = true;
 
+    /// <summary>Fallback face-button names when the connected pad layout is generic.</summary>
+    public bool UsePlayStationSymbols => usePlayStationSymbols;
+
     [Header("Drift-held boost bar (optional)")]
     [Tooltip("Leave empty to auto-find under Game Canvas (includes inactive children). UIManager drives this so it works even if the bar object never received Awake/LateUpdate.")]
     [SerializeField] private DriftBoostHoldBarUI driftBoostHoldBar;
@@ -162,6 +165,7 @@ public class UIManager_Racing : MonoBehaviour
     private int _coinGainPopupAmount;
     private Coroutine _runCompleteRevealRoutine;
     private readonly List<RectTransform> _runCompleteLineRects = new List<RectTransform>(8);
+    private RacingCooldownStackUI _cooldownStack;
 
     /// <summary>
     /// Called by GameManager_Racing once the car is spawned.
@@ -323,8 +327,25 @@ public class UIManager_Racing : MonoBehaviour
 
         bool inRunHud = _currentSection == UISection.InGameDefault || _currentSection == UISection.CrashMash;
         driftBoostHoldBar?.RefreshFromHud(inRunHud ? car : null);
+        EnsureCooldownStack();
+        if (_cooldownStack != null)
+            _cooldownStack.Refresh(inRunHud ? car : null, hpFillImage != null ? hpFillImage.rectTransform : null, hpText);
     }
 
+
+    void EnsureCooldownStack()
+    {
+        if (_cooldownStack != null || hpFillImage == null)
+            return;
+
+        Transform parent = hpFillImage.transform.parent;
+        if (parent == null)
+            return;
+
+        var go = new GameObject("CooldownStack", typeof(RectTransform));
+        go.transform.SetParent(parent, false);
+        _cooldownStack = go.AddComponent<RacingCooldownStackUI>();
+    }
 
     /// <param name="coinsEarnedThisRun">Distance + pickup + obstacle coins for this run only.</param>
     /// <param name="walletCoinsAfterRun">Saved coin total after the run (matches skill tree).</param>

@@ -212,6 +212,9 @@ public sealed class CarForcefield : MonoBehaviour
     }
 
     public bool IsArmed => _armed;
+    public float CooldownRemaining => _finishPortalShield || !enabled ? 0f : Mathf.Max(0f, _cooldownRemain);
+    public float CooldownDuration => Mathf.Max(0f, cooldownSeconds);
+    public bool CooldownHudVisible => enabled && !_finishPortalShield && !_armed && _cooldownRemain > 0.02f;
     public bool IsFinishPortalShield => _finishPortalShield;
 
     /// <summary>

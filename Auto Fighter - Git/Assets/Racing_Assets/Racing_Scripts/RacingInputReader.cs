@@ -38,10 +38,12 @@ public class RacingInputReader : MonoBehaviour
     private InputAction _mashEastAction;
     private InputAction _mashWestAction;
     private InputAction _fireAction;
+    private InputAction _grappleAction;
     private InputAction _panAction;
     private InputAction _zoomInAction;
     private InputAction _zoomOutAction;
     private InputAction _fovPeekAction;
+    private InputAction _lookBehindAction;
     private InputAction _airTricksAction;
     private InputAction _steerVerticalAction;
     private InputAction _trickStickAction;
@@ -62,9 +64,11 @@ public class RacingInputReader : MonoBehaviour
     private bool _mashEastDownCache;
     private bool _mashWestDownCache;
     private bool _fireHeldCache;
+    private bool _grappleDownCache;
     private Vector2 _panCache;
     private float _zoomCache;
     private bool _fovPeekCache;
+    private bool _lookBehindCache;
 
     public float Steer => _steerCache;
     /// <summary>Left stick Y (or keyboard W/S axis) — driving input only.</summary>
@@ -93,11 +97,48 @@ public class RacingInputReader : MonoBehaviour
     public bool MashWestDown => _mashWestDownCache;
     public bool AnyMashDown => _mashSouthDownCache || _mashNorthDownCache || _mashEastDownCache || _mashWestDownCache;
     public bool FireHeld => _fireHeldCache;
+    /// <summary>Pressed this frame. Keyboard F, controller left-stick click (L3).</summary>
+    public bool GrappleDown => _grappleDownCache;
     public Vector2 Pan => _panCache;
     public float Zoom => _zoomCache;
     public bool FovPeekHeld => _fovPeekCache;
+    /// <summary>Held look-behind. Keyboard C, controller right-stick click (R3).</summary>
+    public bool LookBehindHeld => _lookBehindCache;
+
+    public enum ControlPromptDevice
+    {
+        KeyboardMouse = 0,
+        Gamepad = 1
+    }
+
+    /// <summary>Last device that actually sent input. Dialogue button flags follow this.</summary>
+    public ControlPromptDevice PromptDevice { get; private set; } = ControlPromptDevice.KeyboardMouse;
+
+    /// <summary>Fires when <see cref="PromptDevice"/> changes so open dialogue can refill button flags.</summary>
+    public static event System.Action PromptDeviceChanged;
 
     public enum FaceButton { South, North, East, West }
+
+    /// <summary>Racing action first, then the skill-tree map. Name match ignores case.</summary>
+    public InputAction FindNamedAction(string actionName)
+    {
+        if (string.IsNullOrEmpty(actionName)) return null;
+        InputAction found = FindInMap(_racingMap, actionName);
+        return found != null ? found : FindInMap(_skillTreeMap, actionName);
+    }
+
+    static InputAction FindInMap(InputActionMap map, string actionName)
+    {
+        if (map == null) return null;
+        var actions = map.actions;
+        for (int i = 0; i < actions.Count; i++)
+        {
+            InputAction action = actions[i];
+            if (action != null && string.Equals(action.name, actionName, System.StringComparison.OrdinalIgnoreCase))
+                return action;
+        }
+        return null;
+    }
 
     public bool GetMashDown(FaceButton button)
     {
@@ -150,7 +191,9 @@ public class RacingInputReader : MonoBehaviour
         _mashEastAction = _racingMap.FindAction("MashEast");
         _mashWestAction = _racingMap.FindAction("MashWest");
         _fireAction = _racingMap.FindAction("Fire");
+        _grappleAction = _racingMap.FindAction("Grapple");
         _fovPeekAction = _racingMap.FindAction("FovPeek");
+        _lookBehindAction = _racingMap.FindAction("LookBehind");
         _airTricksAction = _racingMap.FindAction("AirTricks");
         _steerVerticalAction = _racingMap.FindAction("SteerVertical");
         _trickStickAction = _racingMap.FindAction("TrickStick");
@@ -205,8 +248,18 @@ public class RacingInputReader : MonoBehaviour
         fire.AddBinding("<Mouse>/leftButton");
         fire.AddBinding("<Gamepad>/rightShoulder");
 
+        // F is free on the keyboard. Left-stick click is L3 / LS.
+        var grapple = _racingMap.AddAction("Grapple", InputActionType.Button);
+        grapple.AddBinding("<Keyboard>/f");
+        grapple.AddBinding("<Gamepad>/leftStickPress");
+
         var fovPeek = _racingMap.AddAction("FovPeek", InputActionType.Button);
         fovPeek.AddBinding("<Keyboard>/tab");
+
+        // C is free on the keyboard. Right-stick click is R3 / RS.
+        var lookBehind = _racingMap.AddAction("LookBehind", InputActionType.Button);
+        lookBehind.AddBinding("<Keyboard>/c");
+        lookBehind.AddBinding("<Gamepad>/rightStickPress");
 
         var airTricks = _racingMap.AddAction("AirTricks", InputActionType.Button);
         airTricks.AddBinding("<Gamepad>/leftShoulder");
@@ -288,6 +341,8 @@ public class RacingInputReader : MonoBehaviour
 
     void Update()
     {
+        NotePromptDevice();
+
         // Racing and skill-tree maps are mutually exclusive (see SetSkillTreeMapEnabled). Read only enabled map(s).
         if (_racingMap != null && _racingMap.enabled)
         {
@@ -306,7 +361,9 @@ public class RacingInputReader : MonoBehaviour
             _mashEastDownCache = _mashEastAction != null && _mashEastAction.triggered;
             _mashWestDownCache = _mashWestAction != null && _mashWestAction.triggered;
             _fireHeldCache = _fireAction != null && _fireAction.IsPressed();
+            _grappleDownCache = _grappleAction != null && _grappleAction.triggered;
             _fovPeekCache = _fovPeekAction != null && _fovPeekAction.IsPressed();
+            _lookBehindCache = ReadLookBehindHeld();
         }
         else
         {
@@ -341,7 +398,20 @@ public class RacingInputReader : MonoBehaviour
         _mashEastDownCache = false;
         _mashWestDownCache = false;
         _fireHeldCache = false;
+        _grappleDownCache = false;
         _fovPeekCache = false;
+        _lookBehindCache = false;
+    }
+
+    private bool ReadLookBehindHeld()
+    {
+        if (_lookBehindAction != null)
+            return _lookBehindAction.IsPressed();
+
+        // Authored assets that predate this action still get R3 / C.
+        if (Gamepad.current != null && Gamepad.current.rightStickButton.isPressed)
+            return true;
+        return Keyboard.current != null && Keyboard.current.cKey.isPressed;
     }
 
     private float ReadSteer()
@@ -451,6 +521,64 @@ public class RacingInputReader : MonoBehaviour
         float inVal = _zoomInAction != null ? _zoomInAction.ReadValue<float>() : 0f;
         float outVal = _zoomOutAction != null ? _zoomOutAction.ReadValue<float>() : 0f;
         return Mathf.Clamp01(inVal) - Mathf.Clamp01(outVal);
+    }
+
+    bool _promptStickWasActive;
+
+    void NotePromptDevice()
+    {
+        bool stickActive = false;
+        bool padPressed = false;
+        if (Gamepad.current != null)
+        {
+            Gamepad pad = Gamepad.current;
+            Vector2 ls = pad.leftStick.ReadValue();
+            Vector2 rs = pad.rightStick.ReadValue();
+            stickActive = ls.sqrMagnitude > 0.04f || rs.sqrMagnitude > 0.04f;
+            padPressed =
+                pad.buttonSouth.wasPressedThisFrame ||
+                pad.buttonNorth.wasPressedThisFrame ||
+                pad.buttonEast.wasPressedThisFrame ||
+                pad.buttonWest.wasPressedThisFrame ||
+                pad.leftShoulder.wasPressedThisFrame ||
+                pad.rightShoulder.wasPressedThisFrame ||
+                pad.leftTrigger.wasPressedThisFrame ||
+                pad.rightTrigger.wasPressedThisFrame ||
+                pad.startButton.wasPressedThisFrame ||
+                pad.selectButton.wasPressedThisFrame ||
+                pad.leftStickButton.wasPressedThisFrame ||
+                pad.rightStickButton.wasPressedThisFrame ||
+                pad.dpad.up.wasPressedThisFrame ||
+                pad.dpad.down.wasPressedThisFrame ||
+                pad.dpad.left.wasPressedThisFrame ||
+                pad.dpad.right.wasPressedThisFrame;
+        }
+
+        bool stickEngaged = stickActive && !_promptStickWasActive;
+        _promptStickWasActive = stickActive;
+
+        ControlPromptDevice next = PromptDevice;
+        if (Keyboard.current != null && Keyboard.current.anyKey.wasPressedThisFrame)
+            next = ControlPromptDevice.KeyboardMouse;
+
+        if (Mouse.current != null)
+        {
+            Vector2 delta = Mouse.current.delta.ReadValue();
+            bool clicked = Mouse.current.leftButton.wasPressedThisFrame
+                || Mouse.current.rightButton.wasPressedThisFrame
+                || Mouse.current.middleButton.wasPressedThisFrame
+                || Mouse.current.scroll.ReadValue().sqrMagnitude > 0.01f;
+            bool moved = delta.sqrMagnitude > 0.25f && !stickActive;
+            if (clicked || moved)
+                next = ControlPromptDevice.KeyboardMouse;
+        }
+
+        if (padPressed || stickEngaged)
+            next = ControlPromptDevice.Gamepad;
+
+        if (next == PromptDevice) return;
+        PromptDevice = next;
+        PromptDeviceChanged?.Invoke();
     }
 
     private void UpdateCursorVisibilityByDevice()

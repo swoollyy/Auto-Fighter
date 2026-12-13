@@ -274,6 +274,16 @@ public class ProceduralTrackGenerator : MonoBehaviour
     [Header("Generation Retries")]
     [Tooltip("How many BuildTrack attempts to run back-to-back before yielding a frame (keeps the game responsive).")]
     [SerializeField, Min(1)] private int attemptsPerBurst = 5;
+
+    /// <summary>
+    /// BuildTrack attempts per frame. The skill-tree preload drops this to 1 so a retry
+    /// cannot stall the garage; the loading path restores the authored burst.
+    /// </summary>
+    public int GenerationBurstSize
+    {
+        get => Mathf.Max(1, attemptsPerBurst);
+        set => attemptsPerBurst = Mathf.Max(1, value);
+    }
     [Tooltip("If true, GenerateTrackCo keeps bursting until a valid track is found (never fails the load for soft validation).")]
     [SerializeField] private bool keepRetryingUntilSuccess = true;
     [Tooltip("Used by sync GenerateTrack / when keepRetryingUntilSuccess is false.")]
@@ -458,6 +468,8 @@ public class ProceduralTrackGenerator : MonoBehaviour
     private MeshCollider _meshCollider;
 
     private readonly List<Transform> _spawnedSegments = new List<Transform>();
+    private readonly List<Transform> _segmentPool = new List<Transform>(512);
+    private readonly HashSet<Transform> _segmentPoolSet = new HashSet<Transform>();
     private readonly List<float> _segmentAlong = new List<float>();
     private float _committedAlong;
     private int _segmentCullCursor;
@@ -631,7 +643,10 @@ public class ProceduralTrackGenerator : MonoBehaviour
             ApplyRelaxationForAttempt(attempt);
             ClearTrackImmediateSafe();
             _abortedGeneration = false;
+            bool prevSync = Physics.autoSyncTransforms;
+            Physics.autoSyncTransforms = false;
             success = BuildTrack();
+            Physics.autoSyncTransforms = prevSync;
             RestoreRelaxationBaseline();
 
             if (!success)
@@ -684,7 +699,12 @@ public class ProceduralTrackGenerator : MonoBehaviour
                 ApplyRelaxationForAttempt(attempt);
                 ClearTrackImmediateSafe();
                 _abortedGeneration = false;
+                // Segment instantiate writes transforms. Auto-sync would rebuild physics
+                // once per segment; one sync after the attempt is enough.
+                bool prevSync = Physics.autoSyncTransforms;
+                Physics.autoSyncTransforms = false;
                 success = BuildTrack();
+                Physics.autoSyncTransforms = prevSync;
                 RestoreRelaxationBaseline();
 
                 if (!success && (attempt % burstSize == 1 || attempt <= 5 || attempt % 25 == 0))
@@ -819,7 +839,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
 
         _pathPoints.Clear();
         _junctionPathPoints.Clear();
-        _spawnedSegments.Clear();
+        RecycleSpawnedSegments();
         _segmentAlong.Clear();
         _committedAlong = 0f;
         _segmentCullCursor = 0;
@@ -3151,12 +3171,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
 
     private void ClearSpawnedSegmentsOnly()
     {
-        for (int i = 0; i < _spawnedSegments.Count; i++)
-        {
-            if (_spawnedSegments[i] != null)
-                DestroyImmediateSafe(_spawnedSegments[i].gameObject);
-        }
-        _spawnedSegments.Clear();
+        RecycleSpawnedSegments();
         _segmentAlong.Clear();
         _committedAlong = 0f;
         _segmentCullCursor = 0;
@@ -3398,13 +3413,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
         Vector3 centerPos = (segmentStart + segmentEnd) * 0.5f;
 
         if (segmentPrefab != null)
-        {
-            GameObject seg = Object.Instantiate(segmentPrefab, centerPos, segmentRot, transform);
-            _spawnedSegments.Add(seg.transform);
-            int roadLayer = LayerMask.NameToLayer("Road");
-            if (roadLayer >= 0) seg.layer = roadLayer;
-            DisableHiddenSegmentCollisionAndDraw(seg);
-        }
+            _spawnedSegments.Add(RentSegment(centerPos, segmentRot));
 
         float segLen = delta.magnitude;
         _committedAlong += segLen;
@@ -3704,11 +3713,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
         Vector3 segmentEnd = _currentEndPosition + forward3D * length;
         Vector3 centerPos = (segmentStart + segmentEnd) * 0.5f;
 
-        GameObject seg = Object.Instantiate(segmentPrefab, centerPos, segmentRot, transform);
-        _spawnedSegments.Add(seg.transform);
-
-        seg.layer = LayerMask.NameToLayer("Road");
-        DisableHiddenSegmentCollisionAndDraw(seg);
+        _spawnedSegments.Add(RentSegment(centerPos, segmentRot));
 
         _committedAlong += length;
         _segmentAlong.Add(_committedAlong - length * 0.5f);
@@ -3734,6 +3739,46 @@ public class ProceduralTrackGenerator : MonoBehaviour
     /// Hidden layout tiles must not collide — leftover box/mesh colliders snag the car
     /// at every segment join under the visual road mesh.
     /// </summary>
+    private Transform RentSegment(Vector3 pos, Quaternion rot)
+    {
+        while (_segmentPool.Count > 0)
+        {
+            int last = _segmentPool.Count - 1;
+            Transform pooled = _segmentPool[last];
+            _segmentPool.RemoveAt(last);
+            if (pooled == null)
+                continue;
+            _segmentPoolSet.Remove(pooled);
+            pooled.SetPositionAndRotation(pos, rot);
+            if (!pooled.gameObject.activeSelf)
+                pooled.gameObject.SetActive(true);
+            return pooled;
+        }
+
+        GameObject seg = Object.Instantiate(segmentPrefab, pos, rot, transform);
+        int roadLayer = LayerMask.NameToLayer("Road");
+        if (roadLayer >= 0)
+            seg.layer = roadLayer;
+        DisableHiddenSegmentCollisionAndDraw(seg);
+        return seg.transform;
+    }
+
+    private void RecycleSegment(Transform seg)
+    {
+        if (seg == null || _segmentPoolSet.Contains(seg))
+            return;
+        seg.gameObject.SetActive(false);
+        _segmentPool.Add(seg);
+        _segmentPoolSet.Add(seg);
+    }
+
+    private void RecycleSpawnedSegments()
+    {
+        for (int i = 0; i < _spawnedSegments.Count; i++)
+            RecycleSegment(_spawnedSegments[i]);
+        _spawnedSegments.Clear();
+    }
+
     private static void DisableHiddenSegmentCollisionAndDraw(GameObject seg)
     {
         if (seg == null)
@@ -6181,14 +6226,16 @@ public class ProceduralTrackGenerator : MonoBehaviour
             return;
         }
 #endif
-        foreach (Transform child in transform)
+        RecycleSpawnedSegments();
+        for (int i = transform.childCount - 1; i >= 0; i--)
         {
-            if (child == null) continue;
+            Transform child = transform.GetChild(i);
+            if (child == null || _segmentPoolSet.Contains(child))
+                continue;
             ReleaseRuntimeMeshesOn(child.gameObject);
             Destroy(child.gameObject);
         }
 
-        _spawnedSegments.Clear();
         ResetRoadCullState();
 
         ReleaseAuthoringRoadMesh();
@@ -6514,7 +6561,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
 
             Transform seg = _spawnedSegments[_segmentCullCursor];
             if (seg != null)
-                DestroyImmediateSafe(seg.gameObject);
+                RecycleSegment(seg);
 
             _spawnedSegments[_segmentCullCursor] = null;
             _segmentCullCursor++;

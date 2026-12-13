@@ -3929,7 +3929,7 @@ MonoBehaviour:
   waitForBlobColorBeforeTypewriter: 1
   advanceHintObject: {fileID: 1343520382}
   advanceHintText: {fileID: 1343520383}
-  advanceHintString: Press 'Space' to continue...
+  advanceHintString: "Press {btn:Advance} to continue..."
   advanceHintAppearDelaySeconds: 0.35
   inputGraceSecondsAfterSetLine: 0.1
 --- !u!224 &302604731
@@ -6837,7 +6837,7 @@ MonoBehaviour:
   turnLagTightenFull: 1
   turnLagSharpnessRampIn: 1
   turnLagSharpnessRampOut: 1
-  driftTremorStrength: 0.15
+  driftTremorStrength: 0.075
   driftTremorFrequency: 39
   driftTremorResponse: 12
   driftZoomInDeltaFOV: 25
@@ -9533,7 +9533,7 @@ MonoBehaviour:
   spawnForwardOffset: 0.5
   spawnHeightOffset: 0.2
   baseCoinsPerMeter: 0.025
-  coinFriendBaseRange: 30
+  coinFriendBaseRange: 16
   coinFriendBaseCooldown: 3
   coinFriendBaseValueBonus: 0
   enableCurrencyLossOnCrash: 1
@@ -10024,7 +10024,7 @@ MonoBehaviour:
   dofGaussianStartRest: 30
   dofGaussianStartBoost: 10
   dofStartFadeSeconds: 0.5
-  dofHoldAfterBoost: 0.35
+  dofHoldAfterBoost: 0.07
   resetOnDisable: 1
   debugVolumeLensIntensity: 0
 --- !u!114 &828558044
@@ -16382,7 +16382,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: Press 'Space' to continue...
+  m_text: "Press {btn:Advance} to continue..."
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
   m_sharedMaterial: {fileID: -3348541913059545965, guid: 91008197671975e48bd82fb37b4e4e80, type: 2}
@@ -17226,6 +17226,48 @@ MonoBehaviour:
       storyFlag: help_patron_taskmaster_collected
     playOnce: 1
     flagWhenPlayed: taskmaster_skilltree_shown
+  - sequence: {fileID: 11400000, guid: a91c0e77b2d44f1e8c6a5d3b0f7e2194, type: 2}
+    condition:
+      type: 5
+      runCountValue: 0
+      storyFlag: met_taskmaster
+    playOnce: 1
+    flagWhenPlayed: quests_menu_intro_shown
+  - sequence: {fileID: 11400000, guid: c3a91e04b7d24f6a8e5c1b0d9a7f2e31, type: 2}
+    condition:
+      type: 7
+      runCountValue: 0
+      storyFlag: 
+    playOnce: 1
+    flagWhenPlayed: quest_forcefield_intro_shown
+  - sequence: {fileID: 11400000, guid: e5c13026d9f4618c0a7e3d2f1c9b4053, type: 2}
+    condition:
+      type: 9
+      runCountValue: 0
+      storyFlag: 
+    playOnce: 1
+    flagWhenPlayed: quest_forcefield_bought
+  - sequence: {fileID: 11400000, guid: 18f46359022794bf3da160524f2e7386, type: 2}
+    condition:
+      type: 8
+      runCountValue: 0
+      storyFlag: 
+    playOnce: 1
+    flagWhenPlayed: quest_grapple_intro_shown
+  - sequence: {fileID: 11400000, guid: 3a16857b2449b6315fc38274614095a8, type: 2}
+    condition:
+      type: 10
+      runCountValue: 0
+      storyFlag: 
+    playOnce: 1
+    flagWhenPlayed: quest_grapple_bought
+  - sequence: {fileID: 11400000, guid: 6d49b8ae5772e96482f6b5a79473c8db, type: 2}
+    condition:
+      type: 11
+      runCountValue: 0
+      storyFlag: 
+    playOnce: 1
+    flagWhenPlayed: coin_compadre_explained
   - sequence: {fileID: 11400000, guid: c4f8e21a9b3d4e5f8a0716243bcd91ef, type: 2}
     condition:
       type: 5
@@ -17259,6 +17301,14 @@ MonoBehaviour:
   firstUpgradeSkill: 21
   taskmasterIntroDialogue: {fileID: 11400000, guid: be702224f618832c3a9e50b4d8f2c6b5, type: 2}
   taskmasterSkillTreeDialogue: {fileID: 11400000, guid: 4fe99818e5af5b4429936d048b4faa72, type: 2}
+  questMenuIntroDialogue: {fileID: 11400000, guid: a91c0e77b2d44f1e8c6a5d3b0f7e2194, type: 2}
+  forcefieldPurchasedDialogue: {fileID: 11400000, guid: e5c13026d9f4618c0a7e3d2f1c9b4053, type: 2}
+  grapplePurchasedDialogue: {fileID: 11400000, guid: 3a16857b2449b6315fc38274614095a8, type: 2}
+  coinCompadreDialogue: {fileID: 11400000, guid: 6d49b8ae5772e96482f6b5a79473c8db, type: 2}
+  driftRunDialogue: {fileID: 11400000, guid: 7e5ac9bf6883fa759307c6b8a584d9ec, type: 2}
+  grappleRunDialogue: {fileID: 11400000, guid: 8f6bda0079940b86a418d7c9b695eaf0, type: 2}
+  forcefieldRunDialogue: {fileID: 11400000, guid: 907ceb118aa51c97b529e8dac7a6fb0e, type: 2}
+  forcefieldTeachRange: 12
   logTriggerChecks: 1
 --- !u!4 &1428109225
 Transform:
@@ -17290,6 +17340,19 @@ MonoBehaviour:
   steps:
   - {fileID: 11400000, guid: 64cb8fabc5a24219aafb4bc47641a440, type: 2}
   - {fileID: 11400000, guid: a7c3e91f2b4d4e8a9f1c6d0e5b8a2c47, type: 2}
+  - {fileID: 11400000, guid: e35042a1f6188352b0ae917f43b265d8, type: 2}
+  - {fileID: 11400000, guid: f46153b207299463c1bf028054c376e9, type: 2}
+  - {fileID: 11400000, guid: 057264c3183aa574d2c0139165d487fa, type: 2}
+  - {fileID: 11400000, guid: 168375d4294bb685e3d124a276e5980b, type: 2}
+  - {fileID: 11400000, guid: 279486e53a5cc796f4e235b387f6a91c, type: 2}
+  - {fileID: 11400000, guid: a1d8fc228bb62da8c63af9ebd8b70c11, type: 2}
+  - {fileID: 11400000, guid: b2e90d339cc73eb9d74b0afce9c81d22, type: 2}
+  - {fileID: 11400000, guid: c3fa1e44add84fcae85c1b0dfad92e33, type: 2}
+  - {fileID: 11400000, guid: d40b2f55bee950dbf96d2c1e0bea3f44, type: 2}
+  - {fileID: 11400000, guid: e51c3066cff061ec0a7e3d2f1cfb4055, type: 2}
+  - {fileID: 11400000, guid: f62d4177d00172fd1b8f4e302d0c5166, type: 2}
+  - {fileID: 11400000, guid: 073e5288e112830e2c905f413e1d6277, type: 2}
+  - {fileID: 11400000, guid: 184f6399f223941f3da160524f2e7388, type: 2}
   skillUI: {fileID: 277147485}
   gameCanvasRoot: {fileID: 863292878}
   verboseDebug: 0

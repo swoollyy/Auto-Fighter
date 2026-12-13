@@ -73,6 +73,9 @@ public class CarTurretController : MonoBehaviour
         _cooldownTimer = 0f;
     }
 
+    public float CooldownRemaining => isActiveAndEnabled ? Mathf.Max(0f, _cooldownTimer) : 0f;
+    public float CooldownDuration => Mathf.Max(0.01f, fireCooldown);
+
     private void Awake()
     {
         if (car == null)

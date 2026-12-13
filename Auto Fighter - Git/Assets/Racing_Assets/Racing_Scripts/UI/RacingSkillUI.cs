@@ -86,6 +86,10 @@ public class RacingSkillUI : MonoBehaviour
     private bool buildSucceeded;
     private int _lastPanelToggleFrame = -9999;
     private bool _tutorialInputLocked;
+    private bool _tutorialInventoryAllowed;
+    private bool _tutorialQuestAllowed;
+    private AttentionStarBadge _questAlertBadge;
+    private AttentionStarBadge _inventoryAlertBadge;
     private bool _tutorialDetailPinned;
     private readonly List<RaycastResult> _hoverRaycastResults = new List<RaycastResult>(16);
 
@@ -177,6 +181,17 @@ public class RacingSkillUI : MonoBehaviour
         return false;
     }
 
+    /// <summary>Slide the tree so a spotlighted node sits in the viewport. Pan is locked during the tutorial.</summary>
+    public void FrameNodeInView(RectTransform node)
+    {
+        if (node == null || treeContent == null || treeViewport == null)
+            return;
+
+        Vector3 worldCenter = node.TransformPoint(node.rect.center);
+        Vector3 inViewport = treeViewport.InverseTransformPoint(worldCenter);
+        treeContent.anchoredPosition -= new Vector2(inViewport.x, inViewport.y);
+    }
+
     /// <summary>Cost text rect on the open detail card (tutorial cost spotlight).</summary>
     public bool TryGetDetailCostHighlightRect(out RectTransform rect)
     {
@@ -191,12 +206,45 @@ public class RacingSkillUI : MonoBehaviour
     public void SetTutorialInputLock(bool locked)
     {
         _tutorialInputLocked = locked;
+        if (!locked)
+        {
+            _tutorialInventoryAllowed = false;
+            _tutorialQuestAllowed = false;
+        }
         if (locked)
             _isPanning = false;
 
         if (playButton) playButton.interactable = !locked;
         SyncHelpPatronButtons();
     }
+
+    /// <summary>
+    /// Inventory-button spotlight: the rest of the toolbar stays locked, but this click must land.
+    /// </summary>
+    public void SetTutorialInventoryAllowed(bool allowed)
+    {
+        _tutorialInventoryAllowed = allowed;
+        SyncHelpPatronButtons();
+    }
+
+    /// <summary>
+    /// Quest-button spotlight: the rest of the toolbar stays locked, but this click must land.
+    /// </summary>
+    public void SetTutorialQuestAllowed(bool allowed)
+    {
+        _tutorialQuestAllowed = allowed;
+        SyncHelpPatronButtons();
+    }
+
+    public RectTransform InventoryButtonRect =>
+        inventoryButton != null && inventoryButton.gameObject.activeInHierarchy
+            ? inventoryButton.transform as RectTransform
+            : null;
+
+    public RectTransform QuestButtonRect =>
+        questButton != null && questButton.gameObject.activeInHierarchy
+            ? questButton.transform as RectTransform
+            : null;
 
     private void BindPlayButton()
     {
@@ -271,7 +319,8 @@ public class RacingSkillUI : MonoBehaviour
     private void OnQuestClicked()
     {
         if (!HelpPatronProgress.AreQuestsAndInventoryUnlocked) return;
-        if (GameplayUIInputGuard.IsGameplayUiNavigationBlocked || _tutorialInputLocked) return;
+        bool blocked = GameplayUIInputGuard.IsGameplayUiNavigationBlocked || _tutorialInputLocked;
+        if (blocked && !_tutorialQuestAllowed) return;
         if (Time.frameCount == _lastPanelToggleFrame) return;
         _lastPanelToggleFrame = Time.frameCount;
 
@@ -280,16 +329,22 @@ public class RacingSkillUI : MonoBehaviour
         if (!inventoryPanelUI)
             inventoryPanelUI = FindObjectOfType<RacingRunInventoryPanelUI>(true);
 
-        HideSkillDetailFromHover(force: true);
+        if (!_tutorialQuestAllowed)
+            HideSkillDetailFromHover(force: true);
         inventoryPanelUI?.HidePanel();
-        questsPanelUI?.TogglePanel();
+        // During the outline, the first click must open the board and stay open.
+        if (_tutorialQuestAllowed)
+            questsPanelUI?.ShowPanel();
+        else
+            questsPanelUI?.TogglePanel();
         EventSystem.current?.SetSelectedGameObject(null);
     }
 
     private void OnInventoryClicked()
     {
         if (!HelpPatronProgress.AreQuestsAndInventoryUnlocked) return;
-        if (GameplayUIInputGuard.IsGameplayUiNavigationBlocked || _tutorialInputLocked) return;
+        bool blocked = GameplayUIInputGuard.IsGameplayUiNavigationBlocked || _tutorialInputLocked;
+        if (blocked && !_tutorialInventoryAllowed) return;
         if (Time.frameCount == _lastPanelToggleFrame) return;
         _lastPanelToggleFrame = Time.frameCount;
 
@@ -298,9 +353,13 @@ public class RacingSkillUI : MonoBehaviour
         if (!questsPanelUI)
             questsPanelUI = FindObjectOfType<RacingQuestsPanelUI>(true);
 
-        HideSkillDetailFromHover(force: true);
+        if (!_tutorialInventoryAllowed)
+            HideSkillDetailFromHover(force: true);
         questsPanelUI?.HidePanel();
-        inventoryPanelUI?.TogglePanel();
+        if (_tutorialInventoryAllowed)
+            inventoryPanelUI?.ShowPanel();
+        else
+            inventoryPanelUI?.TogglePanel();
         EventSystem.current?.SetSelectedGameObject(null);
     }
 
@@ -336,18 +395,20 @@ public class RacingSkillUI : MonoBehaviour
                 if (playButton.targetGraphic != null)
                     playButton.targetGraphic.raycastTarget = false;
             }
-            if (questButton != null)
+            if (questButton != null && !_tutorialQuestAllowed)
             {
                 questButton.interactable = false;
                 if (questButton.targetGraphic != null)
                     questButton.targetGraphic.raycastTarget = false;
             }
-            if (inventoryButton != null)
+            if (inventoryButton != null && !_tutorialInventoryAllowed)
             {
                 inventoryButton.interactable = false;
                 if (inventoryButton.targetGraphic != null)
                     inventoryButton.targetGraphic.raycastTarget = false;
             }
+            if (_tutorialInventoryAllowed || _tutorialQuestAllowed)
+                SyncHelpPatronButtons();
             return;
         }
 
@@ -365,9 +426,12 @@ public class RacingSkillUI : MonoBehaviour
     private void SyncHelpPatronButtons()
     {
         bool unlocked = HelpPatronProgress.AreQuestsAndInventoryUnlocked;
+        bool visible = HelpPatronProgress.ShouldShowQuestInventoryButtons;
         bool allow = unlocked && !_tutorialInputLocked;
+        bool allowInventory = allow || (unlocked && _tutorialInventoryAllowed);
+        bool allowQuest = allow || (unlocked && _tutorialQuestAllowed);
 
-        if (!unlocked)
+        if (!visible)
         {
             if (!questsPanelUI)
                 questsPanelUI = FindObjectOfType<RacingQuestsPanelUI>(true);
@@ -379,19 +443,40 @@ public class RacingSkillUI : MonoBehaviour
 
         if (questButton != null)
         {
-            questButton.gameObject.SetActive(unlocked);
-            questButton.interactable = allow;
+            questButton.gameObject.SetActive(visible);
+            questButton.interactable = allowQuest;
             if (questButton.targetGraphic != null)
-                questButton.targetGraphic.raycastTarget = allow;
+                questButton.targetGraphic.raycastTarget = allowQuest;
         }
 
         if (inventoryButton != null)
         {
-            inventoryButton.gameObject.SetActive(unlocked);
-            inventoryButton.interactable = allow;
+            inventoryButton.gameObject.SetActive(visible);
+            inventoryButton.interactable = allowInventory;
             if (inventoryButton.targetGraphic != null)
-                inventoryButton.targetGraphic.raycastTarget = allow;
+                inventoryButton.targetGraphic.raycastTarget = allowInventory;
         }
+
+        if (unlocked)
+            AttentionStarBadge.NotifyQuestsAvailable();
+        RefreshAttentionBadges();
+    }
+
+    void EnsureAttentionBadges()
+    {
+        if (_questAlertBadge == null && questButton != null)
+            _questAlertBadge = AttentionStarBadge.Create(questButton.transform);
+        if (_inventoryAlertBadge == null && inventoryButton != null)
+            _inventoryAlertBadge = AttentionStarBadge.Create(inventoryButton.transform);
+    }
+
+    void RefreshAttentionBadges()
+    {
+        EnsureAttentionBadges();
+        if (_questAlertBadge != null)
+            _questAlertBadge.SetVisible(AttentionStarBadge.QuestAlert);
+        if (_inventoryAlertBadge != null)
+            _inventoryAlertBadge.SetVisible(AttentionStarBadge.InventoryAlert);
     }
 
     private void HandlePanelToggleByButtonRaycastFallback()
@@ -464,6 +549,7 @@ public class RacingSkillUI : MonoBehaviour
         if (questMgr != null)
             questMgr.OnQuestUnlocked += HandleQuestUnlocked;
         HelpPatronProgress.OnChanged += HandleHelpPatronProgressChanged;
+        AttentionStarBadge.Changed += RefreshAttentionBadges;
         if (DialogueManager.Instance != null)
             DialogueManager.Instance.OnSequenceCompleted += HandleHelpPatronDialogueCompleted;
     }
@@ -479,6 +565,7 @@ public class RacingSkillUI : MonoBehaviour
         if (questMgr != null)
             questMgr.OnQuestUnlocked -= HandleQuestUnlocked;
         HelpPatronProgress.OnChanged -= HandleHelpPatronProgressChanged;
+        AttentionStarBadge.Changed -= RefreshAttentionBadges;
         if (DialogueManager.Instance != null)
             DialogueManager.Instance.OnSequenceCompleted -= HandleHelpPatronDialogueCompleted;
     }

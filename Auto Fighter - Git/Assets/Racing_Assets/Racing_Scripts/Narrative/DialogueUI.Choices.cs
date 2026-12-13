@@ -19,6 +19,10 @@ public partial class DialogueUI
     private readonly DialogueChoiceRow[] _choiceRows = new DialogueChoiceRow[MaxChoiceRows];
     private readonly List<RaycastResult> _choiceRaycasts = new List<RaycastResult>(8);
     private string[] _choiceOptions = System.Array.Empty<string>();
+    private DialogueChoiceTone[] _choiceTones = System.Array.Empty<DialogueChoiceTone>();
+    private DialogueBlobColorSet _tonePositive;
+    private DialogueBlobColorSet _toneNegative;
+    private DialogueBlobColorSet _toneNeutral;
     private Action<int> _onChoiceSelected;
     private Coroutine _choiceRevealRoutine;
     private int _choiceCount;
@@ -34,6 +38,23 @@ public partial class DialogueUI
     /// <summary>True from the moment a choice prompt is requested until a response is picked or the box hides.</summary>
     public bool IsShowingChoices { get; private set; }
 
+    /// <summary>Refill choice rows after a control change without resetting the highlight.</summary>
+    public void RefreshChoiceLabels(string[] options)
+    {
+        if (!IsShowingChoices || options == null)
+            return;
+
+        int count = Mathf.Min(options.Length, _choiceCount);
+        for (int i = 0; i < count; i++)
+        {
+            string option = options[i] ?? "";
+            if (_choiceOptions != null && i < _choiceOptions.Length)
+                _choiceOptions[i] = option;
+            if (_choiceRows[i] != null)
+                _choiceRows[i].SetOption(option, true, i == _selectedChoice);
+        }
+    }
+
     /// <summary>
     /// Blank the speaker, clear the body line, and show up to 3 responses in the dialogue text area.
     /// Fires <paramref name="onSelected"/> once with the chosen index.
@@ -44,12 +65,20 @@ public partial class DialogueUI
         Color blob2Fill,
         Color blob2Rim,
         string[] options,
+        DialogueChoiceTone[] tones,
+        DialogueBlobColorSet positive,
+        DialogueBlobColorSet negative,
+        DialogueBlobColorSet neutral,
         Action<int> onSelected)
     {
         HideChoices();
 
         _onChoiceSelected = onSelected;
         _choiceOptions = options ?? System.Array.Empty<string>();
+        _choiceTones = tones ?? System.Array.Empty<DialogueChoiceTone>();
+        _tonePositive = positive ?? DialogueBlobColorSet.DefaultPlayer();
+        _toneNegative = negative ?? DialogueBlobColorSet.DefaultOverseer();
+        _toneNeutral = neutral ?? DialogueBlobColorSet.DefaultNeutral();
         _choiceCount = Mathf.Clamp(_choiceOptions.Length, 0, MaxChoiceRows);
         _selectedChoice = 0;
         _choiceConsumed = false;
@@ -203,8 +232,11 @@ public partial class DialogueUI
         for (int i = 0; i < MaxChoiceRows; i++)
         {
             bool show = i < _choiceCount && !string.IsNullOrWhiteSpace(_choiceOptions[i]);
+            _choiceRows[i].SetAccent(AccentForTone(ToneAt(i)));
             _choiceRows[i].SetOption(show ? _choiceOptions[i] : "", show, i == _selectedChoice);
         }
+
+        ApplyHoveredChoiceTone(_selectedChoice);
 
         _choicesInteractive = true;
         _choiceInputUnlockedAt = Time.unscaledTime + inputGraceSecondsAfterSetLine;
@@ -215,12 +247,15 @@ public partial class DialogueUI
     private void ConfirmChoice(int index)
     {
         if (!_choicesInteractive || _choiceConsumed) return;
+        if (!IsPresentationSettled) return;
         if (Time.unscaledTime < _choiceInputUnlockedAt) return;
         if (index < 0 || index >= _choiceCount) return;
 
         Action<int> callback = _onChoiceSelected;
-        HideChoices();
         callback?.Invoke(index);
+        if (DialogueManager.Instance != null && DialogueManager.Instance.IsExpelling)
+            return;
+        HideChoices();
     }
 
     private void MoveChoiceSelection(int delta)
@@ -240,6 +275,41 @@ public partial class DialogueUI
             if (_choiceRows[i] == null) continue;
             _choiceRows[i].SetSelected(i < _choiceCount && i == _selectedChoice);
         }
+
+        ApplyHoveredChoiceTone(_selectedChoice);
+    }
+
+    private DialogueChoiceTone ToneAt(int index)
+    {
+        if (_choiceTones == null || index < 0 || index >= _choiceTones.Length)
+            return DialogueChoiceTone.Neutral;
+        return _choiceTones[index];
+    }
+
+    private DialogueBlobColorSet ColorsForTone(DialogueChoiceTone tone)
+    {
+        switch (tone)
+        {
+            case DialogueChoiceTone.Positive:
+                return _tonePositive ?? DialogueBlobColorSet.DefaultPlayer();
+            case DialogueChoiceTone.Negative:
+                return _toneNegative ?? DialogueBlobColorSet.DefaultOverseer();
+            default:
+                return _toneNeutral ?? DialogueBlobColorSet.DefaultNeutral();
+        }
+    }
+
+    private Color AccentForTone(DialogueChoiceTone tone)
+    {
+        DialogueBlobColorSet set = ColorsForTone(tone);
+        return set != null ? set.blob1RimColor : DialogueUIChoiceColors.Selected;
+    }
+
+    private void ApplyHoveredChoiceTone(int index)
+    {
+        DialogueBlobColorSet set = ColorsForTone(ToneAt(index));
+        if (set == null) return;
+        ApplyBlobColors(set.blob1FillColor, set.blob1RimColor, set.blob2FillColor, set.blob2RimColor);
     }
 
     private bool ConfirmChoiceKeyPressed()
@@ -397,6 +467,8 @@ public class DialogueChoiceRow : MonoBehaviour, IPointerEnterHandler, IPointerCl
     private Image _background;
     private string _option = "";
     private bool _visible = true;
+    private bool _selected;
+    private Color _accent = DialogueUIChoiceColors.Selected;
 
     public int Index { get; private set; }
 
@@ -408,10 +480,18 @@ public class DialogueChoiceRow : MonoBehaviour, IPointerEnterHandler, IPointerCl
         _background = background;
     }
 
+    public void SetAccent(Color accent)
+    {
+        _accent = accent;
+        if (_visible)
+            ApplyVisual(_selected);
+    }
+
     public void SetOption(string option, bool visible, bool selected)
     {
         _option = option ?? "";
         _visible = visible;
+        _selected = selected;
         gameObject.SetActive(visible);
         if (visible)
             ApplyVisual(selected);
@@ -419,6 +499,7 @@ public class DialogueChoiceRow : MonoBehaviour, IPointerEnterHandler, IPointerCl
 
     public void SetSelected(bool selected)
     {
+        _selected = selected;
         if (!_visible) return;
         ApplyVisual(selected);
     }
@@ -439,15 +520,17 @@ public class DialogueChoiceRow : MonoBehaviour, IPointerEnterHandler, IPointerCl
     {
         if (_label != null)
         {
-            _label.color = selected ? DialogueUIChoiceColors.Selected : DialogueUIChoiceColors.Normal;
-            string mark = selected ? "<color=#9EFF3B>>" : "<color=#FFFFFF80>>";
+            _label.color = selected ? _accent : DialogueUIChoiceColors.Normal;
+            string mark = selected
+                ? "<color=#" + ColorUtility.ToHtmlStringRGB(_accent) + ">>"
+                : "<color=#FFFFFF80>>";
             _label.text = mark + "</color>   " + _option;
         }
 
         if (_background != null)
         {
             _background.color = selected
-                ? new Color(0.62f, 1f, 0.231f, 0.16f)
+                ? new Color(_accent.r, _accent.g, _accent.b, 0.18f)
                 : new Color(1f, 1f, 1f, 0.02f);
         }
     }

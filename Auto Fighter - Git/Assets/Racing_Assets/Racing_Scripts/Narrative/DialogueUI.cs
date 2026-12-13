@@ -65,7 +65,7 @@ public partial class DialogueUI : MonoBehaviour
     [Tooltip("Root to show/hide when the line is ready to advance. If empty, advanceHintText's GameObject is used.")]
     [SerializeField] private GameObject advanceHintObject;
     [SerializeField] private TMP_Text advanceHintText;
-    [Tooltip("e.g. \"Space to continue\"")]
+    [Tooltip("Shown after the line finishes. {btn:Advance} becomes the continue key for the device in use.")]
     [SerializeField] private string advanceHintString = "Space to continue";
     [Tooltip("Seconds to wait after the typewriter finishes before showing the advance hint (unscaled).")]
     [SerializeField, Min(0f)] private float advanceHintAppearDelaySeconds = 0.35f;
@@ -97,7 +97,9 @@ public partial class DialogueUI : MonoBehaviour
     public bool IsTypewriterComplete =>
         !_waitingForBlobColorLeadIn && (!useTypewriterEffect || _typewriterComplete);
     /// <summary>True once the per-line input grace window has elapsed.</summary>
-    public bool CanAcceptAdvanceInput => Time.unscaledTime >= _lineSetAtUnscaledTime + inputGraceSecondsAfterSetLine;
+    public bool CanAcceptAdvanceInput =>
+        IsPresentationSettled &&
+        Time.unscaledTime >= _lineSetAtUnscaledTime + inputGraceSecondsAfterSetLine;
 
     /// <summary>Root used to host tutorial cutouts above the screen dim but under dialogue text.</summary>
     public RectTransform OverlayHost
@@ -145,13 +147,14 @@ public partial class DialogueUI : MonoBehaviour
         if (screenDimImage == null) return;
 
         screenDimImage.enabled = visible;
-        if (visible)
+        if (visible && _presentRoutine == null)
         {
             // Guarantee the curtain reads as a dim again if something cleared alpha while hidden.
+            // A fade-in owns the alpha until it finishes, so don't pop it back to full mid-rise.
             Color c = screenDimImage.color;
             if (c.a < 0.5f)
             {
-                c.a = 0.95686275f;
+                c.a = _dimAlphaCached ? _authoredDimAlpha : 0.95686275f;
                 screenDimImage.color = c;
             }
         }
@@ -173,6 +176,7 @@ public partial class DialogueUI : MonoBehaviour
         if (panelRoot == null)
             panelRoot = gameObject;
         EnsureScreenDimImage();
+        CacheAuthoredDimAlpha();
         if (advanceHintText != null && !string.IsNullOrEmpty(advanceHintString))
             advanceHintText.text = advanceHintString;
         EnsureGooSlimePanels();
@@ -201,6 +205,7 @@ public partial class DialogueUI : MonoBehaviour
         // Hint stays hidden until the current line finishes typewriter reveal.
         HideAdvanceHint();
         HideChoices();
+        BeginPresentation();
     }
 
     /// <summary>Hide the dialogue panel.</summary>
@@ -221,6 +226,7 @@ public partial class DialogueUI : MonoBehaviour
         gooSlimePanel2?.ResetBlobColorState();
         HideAdvanceHint();
         HideChoices();
+        CancelPresentation();
         if (panelRoot != null)
             panelRoot.SetActive(false);
         if (canvasGroup != null)
@@ -303,7 +309,7 @@ public partial class DialogueUI : MonoBehaviour
                 else
                 {
                     _waitingForBlobColorLeadIn = false;
-                    _typewriterRoutine = StartCoroutine(TypewriterRevealRoutine());
+                    StartTypewriterWhenPresented();
                 }
             }
             else
@@ -386,7 +392,7 @@ public partial class DialogueUI : MonoBehaviour
         _waitingForBlobColorLeadIn = false;
         _blobColorLeadInRoutine = null;
         if (useTypewriterEffect && !_typewriterComplete)
-            _typewriterRoutine = StartCoroutine(TypewriterRevealRoutine());
+            StartTypewriterWhenPresented();
     }
 
     private void StopBlobColorLeadIn()
@@ -481,6 +487,9 @@ public partial class DialogueUI : MonoBehaviour
 
     private void SetAdvanceHintVisible(bool visible)
     {
+        if (visible)
+            RefreshAdvanceHint();
+
         // Prefer the dedicated root when assigned; otherwise toggle the hint text itself
         // (scene often only wires advanceHintText).
         if (advanceHintObject != null)

@@ -145,7 +145,7 @@ public class GameManager_Racing : MonoBehaviour
     [SerializeField, Min(0f)] private float baseCoinsPerMeter = 0.33f; // base coins per meter (now skill-modifiable)
 
     [Header("Coin Friend Defaults (from prefab)")]
-    [SerializeField, Min(0.1f)] private float coinFriendBaseRange = 30f;
+    [SerializeField, Min(0.1f)] private float coinFriendBaseRange = 16f;
     [SerializeField, Min(0.05f)] private float coinFriendBaseCooldown = 3f;
     [SerializeField, Min(0)] private int coinFriendBaseValueBonus = 0;
 
@@ -246,7 +246,17 @@ public class GameManager_Racing : MonoBehaviour
     /// <summary>When true, track gen runs without SetSection(Loading) so skill tree/results stay visible under goo.</summary>
     private bool _deferLoadingUiReveal;
     private float _loadingScreenShownAtRealtime = -1f;
-    private const float MinLoadingScreenSeconds = 0.45f;
+    private const float MinLoadingScreenSeconds = 0.2f;
+    private Coroutine _preloadCr;
+    private bool _preloadActive;
+    private bool _preloadedTrackReady;
+    private bool _preloadedGrassReady;
+    private bool _suppressRunSpawnFromTrackEvent;
+    private bool _loadUsedPreload;
+    private int _preloadedTrialIndex = int.MinValue;
+    private float _spawnFrameStart;
+    private bool _haveAuthoredSkillTreeBg;
+    private Color _authoredSkillTreeBg;
     [Header("Post-Loading Iris")]
     [SerializeField, Min(0.05f), Tooltip("Goo iris open duration after loading (unscaled). Slower than the default close so DAY/static can read through the reveal.")]
     private float postLoadingIrisOpenSeconds = 1.15f;
@@ -440,16 +450,22 @@ public class GameManager_Racing : MonoBehaviour
             yield break;
 
         // One garage reveal: cover dialogue, paint skill tree + CheckTriggers under goo, open onto it.
+        // A name-entry load already has the init line playing under the sealed iris. Do not
+        // pull the skill tree back up over that box before the goo opens.
         iris.CoverDialogueForReveal();
         uiManager?.HideLoading();
-        if (skillTreeRoot != null)
-            skillTreeRoot.SetActive(true);
-        uiManager?.SetGameCanvasVisible(true);
-        uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
+        bool dialogueAlreadyUp = DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying;
+        if (!dialogueAlreadyUp)
+        {
+            if (skillTreeRoot != null)
+                skillTreeRoot.SetActive(true);
+            uiManager?.SetGameCanvasVisible(true);
+            uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
 
-        TryRaiseFirstSkillTreeEntryNarrativeFlag();
-        HelpPatronProgress.PrepareForTriggerCheck();
-        NarrativeDirector.NotifyReturnedToSkillTree();
+            TryRaiseFirstSkillTreeEntryNarrativeFlag();
+            HelpPatronProgress.PrepareForTriggerCheck();
+            NarrativeDirector.NotifyReturnedToSkillTree();
+        }
 
         yield return null;
         yield return null;
@@ -701,7 +717,9 @@ public class GameManager_Racing : MonoBehaviour
         RevealLoadingUi();
         iris.HideVisualKeepSealed();
 
-        if (skillTreeBg != null && skillTreeBgAlpha >= 0f)
+        if (skillTreeBg != null && _haveAuthoredSkillTreeBg)
+            skillTreeBg.color = _authoredSkillTreeBg;
+        else if (skillTreeBg != null && skillTreeBgAlpha >= 0f)
         {
             skillTreeBgColor.a = skillTreeBgAlpha;
             skillTreeBg.color = skillTreeBgColor;
@@ -1133,23 +1151,196 @@ public class GameManager_Racing : MonoBehaviour
     }
 
 
+    /// <summary>
+    /// Start (or keep) building the next road under a sealed void-death screen or on the skill tree.
+    /// Not used while the results camera can still see the road just driven (finish-portal win).
+    /// </summary>
+    private void RequestNextRunPreload()
+    {
+        if (_loadingGameplayGateActive || beginRunRoutine != null || _beginRunIrisCr != null)
+            return;
+        // In-run racing and the load gate must not rebuild. RunEnd (void-black) and SkillTree may.
+        if (_progressState == GameProgressState.InRun || _progressState == GameProgressState.LoadingRun)
+            return;
+
+        if (trackGenerator == null)
+            trackGenerator = FindGeneratorAnyState();
+        if (trackGenerator == null)
+            return;
+
+        int trial = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+        if (_preloadedTrackReady && _preloadedTrialIndex == trial && trackGenerator.LastGenerateSucceeded)
+            return;
+        if (_preloadActive && _preloadedTrialIndex == trial)
+            return;
+
+        if (_preloadCr != null)
+            StopCoroutine(_preloadCr);
+
+        _preloadedTrackReady = false;
+        _preloadedGrassReady = false;
+        _preloadCr = StartCoroutine(CoPreloadNextRun(trial));
+    }
+
+    /// <summary>
+    /// Builds the next road, hills, and grass mask one attempt / slice per frame.
+    /// Starts under sealed void goo when possible, then finishes on the skill tree.
+    /// </summary>
+    private IEnumerator CoPreloadNextRun(int trial)
+    {
+        _preloadActive = true;
+        _preloadedTrialIndex = trial;
+        _preloadedTrackReady = false;
+        _preloadedGrassReady = false;
+        _suppressRunSpawnFromTrackEvent = true;
+
+        Image skillTreeBg = skillTreeRoot != null ? skillTreeRoot.GetComponent<Image>() : null;
+        Color pinnedFrom = default;
+        bool pinnedBg = false;
+        int savedBurst = 5;
+        bool burstSaved = false;
+
+        try
+        {
+            // Generate under the sealed black death cover, or on the garage. Do not wait
+            // for the iris to open — that used to delay the whole preload until the skill tree.
+            yield return null;
+            if (_loadingGameplayGateActive || beginRunRoutine != null)
+                yield break;
+
+            if (trackGenerator == null)
+                trackGenerator = FindGeneratorAnyState();
+            if (trackGenerator == null)
+                yield break;
+
+            // If the garage is already up and translucent, pin it opaque so the rebuild stays hidden.
+            if (skillTreeBg != null
+                && skillTreeRoot != null
+                && skillTreeRoot.activeInHierarchy
+                && _progressState == GameProgressState.SkillTree)
+            {
+                pinnedFrom = skillTreeBg.color;
+                if (!_haveAuthoredSkillTreeBg)
+                {
+                    _authoredSkillTreeBg = pinnedFrom;
+                    _haveAuthoredSkillTreeBg = true;
+                }
+                Color opaque = pinnedFrom;
+                opaque.a = 1f;
+                skillTreeBg.color = opaque;
+                pinnedBg = true;
+            }
+
+            DayTrialManager.Instance?.ApplyCurrentTrialToTrack(trackGenerator);
+            savedBurst = trackGenerator.GenerationBurstSize;
+            // One BuildTrack attempt per frame keeps the skill tree and results UI smooth.
+            trackGenerator.GenerationBurstSize = 1;
+            burstSaved = true;
+
+            EnsureTrackCallbacksWired();
+            _spawnFrameStart = Time.realtimeSinceStartup;
+            IEnumerator gen = trackGenerator.GenerateTrackCo();
+            while (gen.MoveNext())
+            {
+                int now = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+                if (now != trial)
+                    yield break;
+                if (_loadingGameplayGateActive || beginRunRoutine != null)
+                    yield break;
+                yield return gen.Current;
+                // Extra breath after each attempt so garage input stays responsive.
+                yield return CoBudgetSpawnFrame();
+            }
+
+            if (burstSaved && trackGenerator != null)
+            {
+                trackGenerator.GenerationBurstSize = savedBurst;
+                burstSaved = false;
+            }
+
+            int trialNow = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+            if (trackGenerator == null || !trackGenerator.LastGenerateSucceeded || trialNow != trial)
+                yield break;
+
+            _preloadedTrackReady = true;
+            EnsureRefs();
+            yield return null;
+            if (IsRuntimeEnabled(terrainGrassPainter))
+            {
+                yield return terrainGrassPainter.StartCoroutine(terrainGrassPainter.CoPaint(trackGenerator));
+                trialNow = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+                if (trialNow == trial && trackGenerator != null && trackGenerator.LastGenerateSucceeded)
+                    _preloadedGrassReady = true;
+            }
+            else
+            {
+                _preloadedGrassReady = true;
+            }
+        }
+        finally
+        {
+            if (burstSaved && trackGenerator != null)
+                trackGenerator.GenerationBurstSize = savedBurst;
+            _suppressRunSpawnFromTrackEvent = false;
+            if (pinnedBg && skillTreeBg != null)
+                skillTreeBg.color = _haveAuthoredSkillTreeBg ? _authoredSkillTreeBg : pinnedFrom;
+            _preloadActive = false;
+            _preloadCr = null;
+        }
+    }
+
+    private IEnumerator CoBudgetSpawnFrame()
+    {
+        const float budgetSeconds = 0.012f;
+        if (Time.realtimeSinceStartup - _spawnFrameStart >= budgetSeconds)
+        {
+            yield return null;
+            _spawnFrameStart = Time.realtimeSinceStartup;
+        }
+    }
+
     private IEnumerator CoBeginRun()
     {
         EnsureTrackCallbacksWired();
         ApplyLoadingUiState("Generating track...", 0.05f);
-        // Apply the active trial's track settings before generation so BuildTrack reads them.
-        DayTrialManager.Instance?.ApplyCurrentTrialToTrack(trackGenerator);
 
-        IEnumerator genCo = trackGenerator.GenerateTrackCo();
-        while (genCo.MoveNext())
+        // A skill-tree preload may still be sculpting. Wait for it instead of starting a second build.
+        if (_preloadActive)
         {
-            int attempts = trackGenerator.LastGenerationAttempts;
-            string status = trackGenerator.GenerationStatusMessage;
-            if (string.IsNullOrEmpty(status))
-                status = attempts > 0 ? $"Generating track (attempt {attempts})..." : "Generating track...";
-            float progress = Mathf.Clamp(0.05f + attempts * 0.003f, 0.05f, 0.52f);
-            ApplyLoadingUiState(status, progress);
-            yield return genCo.Current;
+            while (_preloadActive)
+                yield return null;
+        }
+
+        int trial = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+        bool usedPreload = _preloadedTrackReady
+            && trackGenerator != null
+            && trackGenerator.LastGenerateSucceeded
+            && _preloadedTrialIndex == trial;
+
+        if (!usedPreload)
+        {
+            _preloadedGrassReady = false;
+            _loadUsedPreload = false;
+            // Apply the active trial's track settings before generation so BuildTrack reads them.
+            DayTrialManager.Instance?.ApplyCurrentTrialToTrack(trackGenerator);
+
+            IEnumerator genCo = trackGenerator.GenerateTrackCo();
+            while (genCo.MoveNext())
+            {
+                int attempts = trackGenerator.LastGenerationAttempts;
+                string status = trackGenerator.GenerationStatusMessage;
+                if (string.IsNullOrEmpty(status))
+                    status = attempts > 0 ? $"Generating track (attempt {attempts})..." : "Generating track...";
+                float progress = Mathf.Clamp(0.05f + attempts * 0.003f, 0.05f, 0.52f);
+                ApplyLoadingUiState(status, progress);
+                yield return genCo.Current;
+            }
+        }
+        else
+        {
+            _preloadedTrackReady = false;
+            _loadUsedPreload = true;
+            ApplyLoadingUiState("Track ready.", 0.55f);
         }
 
         if (!trackGenerator.LastGenerateSucceeded)
@@ -1175,13 +1366,19 @@ public class GameManager_Racing : MonoBehaviour
             carController?.SetExternalInputLock(true);
             runStarted = false;
             _flowState = RunFlowState.SkillTree;
+            SetProgressState(GameProgressState.SkillTree);
+            beginRunRoutine = null;
+            RequestNextRunPreload();
         }
         else
         {
             // Terrain sculpt already finished inside GenerateTrackCo. Post-gen (grass/spawn)
             // continues in OnTrackGeneratedDeferSpawn — don't leave a sticky "Finalizing" label
             // over the synchronous grass paint hitch.
+            // A preloaded track never fired that event (the garage was still up), so start it now.
             ApplyLoadingUiState("Preparing run...", 0.55f);
+            if (usedPreload)
+                OnTrackGeneratedDeferSpawn(trackGenerator);
         }
 
         beginRunRoutine = null;
@@ -1639,6 +1836,8 @@ public class GameManager_Racing : MonoBehaviour
         _finalizePending = false;
         _finalizeRunCR = null;
         FinalizeRun();
+        // Screen is black. Start the next road now so the skill tree only finishes leftovers.
+        RequestNextRunPreload();
         _acceptRunEndContinueInput = true;
     }
 
@@ -1710,6 +1909,9 @@ public class GameManager_Racing : MonoBehaviour
     /// </summary>
     private void OnTrackGeneratedDeferSpawn(ProceduralTrackGenerator gen)
     {
+        if (_suppressRunSpawnFromTrackEvent)
+            return;
+
         ApplyLoadingUiState("Preparing spawn points...", 0.60f);
         if (_afterTrackGenCr != null)
             StopCoroutine(_afterTrackGenCr);
@@ -1780,6 +1982,9 @@ public class GameManager_Racing : MonoBehaviour
             NarrativeDirector.NotifyReturnedToSkillTree();
         }
 
+        // Continue or start the next-road preload. Void deaths already began under sealed goo.
+        RequestNextRunPreload();
+
         // Hide run UI if present
         uiManager?.HideRunComplete();
 
@@ -1844,7 +2049,11 @@ public class GameManager_Racing : MonoBehaviour
     {
         // Bake a road clip mask. Authored terrain grass maps are not rewritten.
         // Run on the painter so disabling that component actually stops this work.
-        if (IsRuntimeEnabled(terrainGrassPainter))
+        if (_preloadedGrassReady && IsRuntimeEnabled(terrainGrassPainter))
+        {
+            _preloadedGrassReady = false;
+        }
+        else if (IsRuntimeEnabled(terrainGrassPainter))
         {
             ApplyLoadingUiState("Clearing grass on road...", 0.62f);
             yield return null;
@@ -1887,7 +2096,8 @@ public class GameManager_Racing : MonoBehaviour
             carInstance.transform.SetPositionAndRotation(spawnPos, spawnRot);
 
         _deathStopBurstPlayed = false;
-        yield return null;
+        _spawnFrameStart = Time.realtimeSinceStartup;
+        yield return CoBudgetSpawnFrame();
 
         if (helpPatronSpawner == null)
             helpPatronSpawner = TrackHelpPatronSpawner.EnsureExists();
@@ -1909,13 +2119,13 @@ public class GameManager_Racing : MonoBehaviour
         uiManager?.SetLoadingState("Spawning creatures...", 0.76f);
         if (IsRuntimeEnabled(creatureSpawner))
             creatureSpawner.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
 
         
         uiManager?.SetLoadingState("Placing obstacles...", 0.72f);
         if (IsRuntimeEnabled(trackObstacleSpawner))
             trackObstacleSpawner.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
 
         uiManager?.SetLoadingState("Placing environment...", 0.80f);
         if (IsRuntimeEnabled(trackEnvironmentSpawner))
@@ -1924,12 +2134,12 @@ public class GameManager_Racing : MonoBehaviour
         else if (trackEnvironmentSpawner != null)
             trackEnvironmentSpawner.DespawnAllForDisabled();
         else
-            yield return null;
+            yield return CoBudgetSpawnFrame();
 
         uiManager?.SetLoadingState("Spawning coins...", 0.84f);
         if (IsRuntimeEnabled(trackCoinSpawner))
             trackCoinSpawner.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
         uiManager?.SetLoadingState("Spawning pickups...", 0.86f);
         if (IsRuntimeEnabled(trackFuelSpawner))
             trackFuelSpawner.InitializeForRun(trackGenerator, carInstance.transform);
@@ -1937,7 +2147,7 @@ public class GameManager_Racing : MonoBehaviour
             trackHPSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         if (IsRuntimeEnabled(helpPatronSpawner))
             helpPatronSpawner.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
         uiManager?.SetLoadingState("Spawning hazards...", 0.89f);
         if (IsRuntimeEnabled(icePathSpawner))
             icePathSpawner.InitializeForRun(trackGenerator, carInstance.transform);
@@ -1945,14 +2155,14 @@ public class GameManager_Racing : MonoBehaviour
             rollingLogSpawner.InitializeForRun(trackGenerator, carInstance.transform);
         if (IsRuntimeEnabled(bounceBackObstacleSpawner))
             bounceBackObstacleSpawner.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
         uiManager?.SetLoadingState("Spawning traffic...", 0.91f);
         if (IsRuntimeEnabled(npcCarSpawner))
             npcCarSpawner.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
         if (IsRuntimeEnabled(trackSpawnerQueue))
             trackSpawnerQueue.InitializeForRun(trackGenerator, carInstance.transform);
-        yield return null;
+        yield return CoBudgetSpawnFrame();
 
 
         Rigidbody rb = carInstance.GetComponent<Rigidbody>();
@@ -2088,10 +2298,12 @@ public class GameManager_Racing : MonoBehaviour
         while (!_beginRunIrisEngulfComplete)
             yield return null;
 
-        // Keep loading up for a beat even if gen was instant (later runs).
-        if (_loadingScreenShownAtRealtime > 0f)
+        // A prebuilt track has nothing left to hide behind this floor. The iris already covered the swap.
+        float minShown = _loadUsedPreload ? 0f : MinLoadingScreenSeconds;
+        _loadUsedPreload = false;
+        if (minShown > 0f && _loadingScreenShownAtRealtime > 0f)
         {
-            float shownUntil = _loadingScreenShownAtRealtime + MinLoadingScreenSeconds;
+            float shownUntil = _loadingScreenShownAtRealtime + minShown;
             while (Time.realtimeSinceStartup < shownUntil)
                 yield return null;
         }
@@ -2120,15 +2332,29 @@ public class GameManager_Racing : MonoBehaviour
         RunStartIntroUI intro = runStartIntro;
         if (intro == null)
             intro = FindObjectOfType<RunStartIntroUI>(true);
+
+        // The run card is the first thing out of the iris. Drift, when it is due,
+        // starts at the end of the hold and freezes the card until the line fades out.
+        bool driftAfterCard = NarrativeDirector.IsDriftRunTutorialDue();
         bool introShown = intro != null && intro.isActiveAndEnabled && intro.ShowIntroImmediate();
 
         BeginInGameUnityAudioFadeIn();
 
-        // DAY/RUN + TV static are already up under the sealed iris. Retract the goo
-        // from the center so loading reveals into the intro instead of cutting.
         yield return iris.CoOpen(postLoadingIrisOpenSeconds);
+
         if (introShown)
-            yield return intro.CoHoldAndFadeOut();
+            yield return intro.CoHoldAndFadeOut(driftAfterCard ? BeginDriftTutorialOverRunCard : null);
+        else if (driftAfterCard)
+        {
+            BeginDriftTutorialOverRunCard();
+            while (RunStartIntroUI.IsHeldForDialogue
+                   || (DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying)
+                   || DialogueUI.IsAnyDismissing)
+                yield return null;
+        }
+
+        // In-run tutorials (grapple, forcefield) wait until the day card is gone.
+        NarrativeDirector.NotifyDayCardFinished();
 
         carController?.SetExternalInputLock(false);
         _acceptRunEndContinueInput = false;
@@ -2353,6 +2579,7 @@ public class GameManager_Racing : MonoBehaviour
 
         // Freeze gameplay simulation while loading UI is visible.
         Time.timeScale = 0f;
+        NarrativeDirector.NotifyRunLoading();
 
         // Keep only whitelisted music alive while all other audio is paused.
         ApplyMusicWhitelistBypass(enable: true);
@@ -2419,22 +2646,34 @@ public class GameManager_Racing : MonoBehaviour
         AudioListener.volume = 0f;
     }
 
-    private void BeginInGameUnityAudioFadeIn()
+    private void BeginDriftTutorialOverRunCard()
+    {
+        NarrativeDirector.PlayDriftRunTutorialFromRunCard();
+    }
+
+    private void BeginInGameUnityAudioFadeIn(float duration = -1f)
     {
         if (_inGameAudioFadeCr != null)
             StopCoroutine(_inGameAudioFadeCr);
-        _inGameAudioFadeCr = StartCoroutine(CoFadeInGameUnityAudio());
+        _inGameAudioFadeCr = StartCoroutine(CoFadeInGameUnityAudio(duration));
     }
 
-    private IEnumerator CoFadeInGameUnityAudio()
+    private IEnumerator CoFadeInGameUnityAudio(float duration = -1f)
     {
         float start = AudioListener.volume;
         float end = Mathf.Clamp01(_inGameAudioFullVolume);
         if (end <= 0.001f) end = 1f;
-        float dur = Mathf.Max(0.05f, inGameAudioFadeInSeconds);
+        float dur = duration > 0f ? duration : Mathf.Max(0.05f, inGameAudioFadeInSeconds);
         float t = 0f;
         while (t < dur)
         {
+            // A line over the RUN card holds the engine where the card left it.
+            if (RunStartIntroUI.IsHeldForDialogue)
+            {
+                yield return null;
+                continue;
+            }
+
             // Loading hitch can produce a huge unscaledDeltaTime and finish the fade in one frame.
             t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
             float u = Mathf.Clamp01(t / dur);

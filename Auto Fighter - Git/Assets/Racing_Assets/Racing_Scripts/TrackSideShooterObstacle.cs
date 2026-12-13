@@ -539,8 +539,11 @@ public class TrackSideShooterObstacle : MonoBehaviour
 
         if (!TryComputeLeadDirection(muzzlePos, targetPos, targetVel, projectileSpeed, maxShotRange, out aimDir))
         {
-            float fallbackT = Mathf.Max(0.05f, extraLeadTime > 0f ? extraLeadTime : 0.35f);
-            Vector3 fallback = targetPos + targetVel * fallbackT - muzzlePos;
+            // A short fixed lead undershoots a fast car. Aim as far ahead as this shot can travel.
+            float leadTime = extraLeadTime > 0.001f
+                ? extraLeadTime
+                : maxShotRange / Mathf.Max(1f, projectileSpeed);
+            Vector3 fallback = targetPos + targetVel * leadTime - muzzlePos;
             if (fallback.sqrMagnitude < 1e-6f) return false;
             aimDir = fallback.normalized;
         }

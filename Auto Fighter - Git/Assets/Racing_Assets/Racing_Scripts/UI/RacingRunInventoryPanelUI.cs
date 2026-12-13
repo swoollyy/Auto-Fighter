@@ -112,6 +112,7 @@ public sealed class RacingRunInventoryPanelUI : MonoBehaviour
         bool warningOpen = noActiveItemsWarningRoot != null && noActiveItemsWarningRoot.activeSelf;
         bool panelOpen = panelRoot != null && panelRoot.activeSelf;
         if (!warningOpen && !panelOpen) return;
+        if (GameplayUIInputGuard.IsTutorialHighlightActive) return;
 
         if (IsBackClosePressed())
         {
@@ -134,6 +135,7 @@ public sealed class RacingRunInventoryPanelUI : MonoBehaviour
     {
         if (panelRoot != null) panelRoot.SetActive(true);
         RefreshAll();
+        AttentionStarBadge.AcknowledgeInventory();
     }
 
     public void HidePanel()
@@ -146,11 +148,91 @@ public sealed class RacingRunInventoryPanelUI : MonoBehaviour
     {
         if (panelRoot == null) return;
         panelRoot.SetActive(!panelRoot.activeSelf);
-        if (panelRoot.activeSelf) RefreshAll();
+        if (panelRoot.activeSelf)
+        {
+            RefreshAll();
+            AttentionStarBadge.AcknowledgeInventory();
+        }
         else HideNoActiveItemsWarning();
     }
 
     public bool IsPanelOpen => panelRoot != null && panelRoot.activeSelf;
+
+    /// <summary>Spotlight rect for an unequipped inventory row. Opens the panel so the row exists.</summary>
+    public bool TryGetItemButtonRect(RacingQuestRunItem item, out RectTransform rect)
+    {
+        rect = null;
+        ShowPanel();
+        RefreshAll();
+        if (inventoryItemButtons == null) return false;
+
+        for (int i = 0; i < inventoryItemButtons.Length; i++)
+        {
+            if (GetDisplayItemForButton(i) != item) continue;
+            var button = inventoryItemButtons[i].button;
+            if (button == null || !button.gameObject.activeInHierarchy) continue;
+            rect = button.transform as RectTransform;
+            return rect != null;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Spotlight rect for the inventory guide: the first unequipped owned item, or the first row
+    /// when the bag is still empty.
+    /// </summary>
+    public bool TryGetGuideItemRect(out RectTransform rect)
+    {
+        rect = null;
+        ShowPanel();
+        RefreshAll();
+        if (inventoryItemButtons == null) return false;
+
+        RectTransform fallback = null;
+        for (int i = 0; i < inventoryItemButtons.Length; i++)
+        {
+            var button = inventoryItemButtons[i].button;
+            if (button == null || !button.gameObject.activeInHierarchy) continue;
+            if (fallback == null)
+                fallback = button.transform as RectTransform;
+
+            if (_quests == null || i >= _displayItems.Length) continue;
+            RacingQuestRunItem item = _displayItems[i];
+            if (!_quests.IsItemAvailableToEquip(item) || _quests.IsItemEquipped(item)) continue;
+            rect = button.transform as RectTransform;
+            return rect != null;
+        }
+
+        rect = fallback;
+        return rect != null;
+    }
+
+    /// <summary>Spotlight rect for the first empty car slot, or the first slot if every one is filled.</summary>
+    public bool TryGetCarSlotRect(out RectTransform rect)
+    {
+        rect = null;
+        ShowPanel();
+        RefreshAll();
+        if (activeSlots == null || _quests == null) return false;
+
+        int slots = Mathf.Max(1, _quests.UnlockedItemSlots);
+        RectTransform fallback = null;
+        int count = Mathf.Min(activeSlots.Length, slots);
+        for (int i = 0; i < count; i++)
+        {
+            var button = activeSlots[i].button;
+            if (button == null || !button.gameObject.activeInHierarchy) continue;
+            if (fallback == null)
+                fallback = button.transform as RectTransform;
+            if (_quests.GetEquippedItemAtSlot(i) != RacingQuestRunItem.None) continue;
+            rect = button.transform as RectTransform;
+            return rect != null;
+        }
+
+        rect = fallback;
+        return rect != null;
+    }
 
     /// <summary>
     /// Called by Play flow. Returns true if run can proceed now.

@@ -33,6 +33,7 @@ public class CoinPickup : MonoBehaviour
     public CoinType Type => coinType;
     public CoinDataSO CoinData => _coinData;
     public bool IsAvailableForCollection => !_isCollected && !_isCarried && isActiveAndEnabled;
+    public bool IsCarried => _isCarried && !_isCollected;
 
     private void Awake()
     {
@@ -84,8 +85,7 @@ public class CoinPickup : MonoBehaviour
     {
         if (_isCarried)
         {
-            if (_carryAnchor != null)
-                transform.position = _carryAnchor.position;
+            SnapToCarryAnchor();
             return;
         }
 
@@ -177,6 +177,29 @@ public class CoinPickup : MonoBehaviour
         var col = GetComponent<Collider>();
         if (col != null)
             col.enabled = !carried;
+
+        if (carried && _carryAnchor != null)
+        {
+            // Parent so the coin moves with the compadre in the same step.
+            // A later Update copy left the coin behind once the return got fast.
+            transform.SetParent(_carryAnchor, worldPositionStays: true);
+            SnapToCarryAnchor();
+        }
+        else
+        {
+            if (transform.parent != null)
+                transform.SetParent(null, worldPositionStays: true);
+            _startPos = transform.position;
+            _carryAnchor = null;
+        }
+    }
+
+    public void SnapToCarryAnchor()
+    {
+        if (!_isCarried || _carryAnchor == null)
+            return;
+        transform.position = _carryAnchor.position;
+        transform.rotation = _carryAnchor.rotation;
     }
 
     private void SpawnVFX(Vector3 position)

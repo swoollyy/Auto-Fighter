@@ -1,11 +1,16 @@
 using UnityEngine;
 
 /// <summary>
-/// Companion that periodically fetches the furthest in-range coin and returns it to the player.
+/// Companion that fetches a coin and brings it back.
+/// It prefers the furthest coin in range, and when two are the same distance it takes the one
+/// off the car's center line so the driver can keep going straight.
 /// </summary>
 public class CoinCollectingFriend : MonoBehaviour
 {
     private const float CarMaxSpeedMultiplier = 1.3f;
+    private const float CatchupAfterSeconds = 3f;
+    // Each second past the grace multiplies speed by this. 4s ≈ 2.8x, 6s ≈ 21x.
+    private const float CatchupGrowthPerSecond = 2.75f;
 
     [Header("References")]
     [SerializeField] private CarController playerCar;
@@ -13,7 +18,7 @@ public class CoinCollectingFriend : MonoBehaviour
 
     [Header("Behavior")]
     [SerializeField, Min(0.1f)] private float collectionCooldown = 3f;
-    [SerializeField, Min(0.1f)] private float searchRangeFromPlayer = 30f;
+    [SerializeField, Min(0.1f)] private float searchRangeFromPlayer = 16f;
     [SerializeField, Min(0.1f)] private float fallbackMoveSpeed = 14f;
     [SerializeField, Min(0.01f)] private float grabDistance = 1.2f;
     [SerializeField, Min(0.01f)] private float deliverDistance = 2f;
@@ -32,6 +37,8 @@ public class CoinCollectingFriend : MonoBehaviour
     private Vector3 _initialLocalPosition;
     private Quaternion _initialLocalRotation;
     private bool _pendingImmediateRelaunch;
+    private bool _collectionCooldownActive;
+    private float _chaseSeconds;
 
     public void ResetCooldownNow()
     {
@@ -75,10 +82,12 @@ public class CoinCollectingFriend : MonoBehaviour
 
         _cooldownRemaining -= Time.deltaTime;
         if (_cooldownRemaining > 0f) return;
+        _collectionCooldownActive = false;
 
-        _targetCoin = FindFurthestCoinInRange(playerCar.transform.position, searchRangeFromPlayer);
+        _targetCoin = FindFurthestCoinInRange(playerCar.transform, searchRangeFromPlayer);
         if (_targetCoin == null)
         {
+            _collectionCooldownActive = false;
             _cooldownRemaining = 0.25f;
             return;
         }
@@ -88,30 +97,53 @@ public class CoinCollectingFriend : MonoBehaviour
     {
         if (_targetCoin == null || !_targetCoin.IsAvailableForCollection)
         {
-            ClearTargetAndStartCooldown();
+            LoseCoinAndRecover();
             return;
         }
 
         Vector3 targetPos = _targetCoin.transform.position;
-        MoveTowards(targetPos);
+        _chaseSeconds += Time.deltaTime;
+        MoveTowards(targetPos, _chaseSeconds);
 
         if (Vector3.Distance(transform.position, targetPos) <= grabDistance)
         {
+            if (_targetCoin == null || !_targetCoin.IsAvailableForCollection)
+            {
+                LoseCoinAndRecover();
+                return;
+            }
+
             _targetCoin.SetCarriedState(true, carryAnchor);
+            if (_targetCoin == null || !_targetCoin.IsCarried)
+            {
+                LoseCoinAndRecover();
+                return;
+            }
+
             _returningWithCoin = true;
+            _chaseSeconds = 0f;
         }
     }
 
     private void UpdateReturn()
     {
-        if (_targetCoin == null)
+        if (_targetCoin == null || !_targetCoin.IsCarried)
         {
-            ClearTargetAndStartCooldown();
+            LoseCoinAndRecover();
             return;
         }
 
         Vector3 playerPos = playerCar.transform.position;
-        MoveTowards(playerPos);
+        _chaseSeconds += Time.deltaTime;
+        MoveTowards(playerPos, _chaseSeconds);
+        // Stick after the move so a fast return cannot leave the coin a frame behind.
+        _targetCoin.SnapToCarryAnchor();
+
+        if (_targetCoin == null || !_targetCoin.IsCarried)
+        {
+            LoseCoinAndRecover();
+            return;
+        }
 
         if (Vector3.Distance(transform.position, playerPos) <= deliverDistance)
         {
@@ -120,6 +152,42 @@ public class CoinCollectingFriend : MonoBehaviour
             _targetCoin.TryCollect(playerCar, _deliveryValueBonus);
             ClearTargetAndStartCooldown();
         }
+    }
+
+    /// <summary>
+    /// The coin was collected or despawned. Do not fly home empty.
+    /// Take another coin if one is in range, otherwise snap back to the shoulder.
+    /// </summary>
+    private void LoseCoinAndRecover()
+    {
+        _targetCoin = null;
+        _returningWithCoin = false;
+        _chaseSeconds = 0f;
+
+        CoinPickup next = FindFurthestCoinInRange(playerCar.transform, searchRangeFromPlayer);
+        if (next != null)
+        {
+            _targetCoin = next;
+            return;
+        }
+
+        SnapToIdle();
+        _collectionCooldownActive = false;
+        _cooldownRemaining = 0.25f;
+        _pendingImmediateRelaunch = false;
+    }
+
+    private void SnapToIdle()
+    {
+        if (idleUsesInitialLocalPose && transform.parent != null && transform.parent == _initialParent)
+        {
+            transform.localPosition = _initialLocalPosition;
+            transform.localRotation = _initialLocalRotation;
+            return;
+        }
+
+        if (playerCar != null)
+            transform.position = playerCar.transform.TransformPoint(idleOffset);
     }
 
     private void UpdateIdleFollow()
@@ -137,13 +205,13 @@ public class CoinCollectingFriend : MonoBehaviour
         transform.position = Vector3.Lerp(transform.position, targetPos, t);
     }
 
-    private void MoveTowards(Vector3 worldTarget)
+    private void MoveTowards(Vector3 worldTarget, float chaseSeconds)
     {
         Vector3 dir = worldTarget - transform.position;
         float dist = dir.magnitude;
         if (dist <= 0.0001f) return;
 
-        float runtimeMoveSpeed = GetRuntimeMoveSpeed();
+        float runtimeMoveSpeed = GetRuntimeMoveSpeed(chaseSeconds);
         Vector3 step = dir / dist * runtimeMoveSpeed * Time.deltaTime;
         if (step.magnitude > dist) step = dir;
         transform.position += step;
@@ -157,21 +225,38 @@ public class CoinCollectingFriend : MonoBehaviour
 
         _targetCoin = null;
         _returningWithCoin = false;
+        _chaseSeconds = 0f;
     }
 
     private void ClearTargetAndStartCooldown()
     {
         _targetCoin = null;
         _returningWithCoin = false;
-        _cooldownRemaining = _pendingImmediateRelaunch ? 0f : collectionCooldown;
+        _chaseSeconds = 0f;
+        bool cooling = !_pendingImmediateRelaunch && collectionCooldown > 0f;
+        _cooldownRemaining = cooling ? collectionCooldown : 0f;
+        _collectionCooldownActive = cooling;
         _pendingImmediateRelaunch = false;
     }
 
-    private CoinPickup FindFurthestCoinInRange(Vector3 center, float range)
+    private CoinPickup FindFurthestCoinInRange(Transform car, float range)
     {
+        if (car == null) return null;
+
+        Vector3 origin = car.position;
+        Vector3 right = car.right;
+        right.y = 0f;
+        if (right.sqrMagnitude < 1e-6f)
+            right = Vector3.right;
+        else
+            right.Normalize();
+
         float rangeSq = range * range;
+        // Coins within this many meters count as the same distance, so the side one wins.
+        const float sameDistanceMeters = 1.35f;
         CoinPickup best = null;
-        float bestDistSq = -1f;
+        float bestDist = -1f;
+        float bestLateral = -1f;
 
         var allCoins = FindObjectsOfType<CoinPickup>();
         for (int i = 0; i < allCoins.Length; i++)
@@ -179,16 +264,47 @@ public class CoinCollectingFriend : MonoBehaviour
             var coin = allCoins[i];
             if (coin == null || !coin.IsAvailableForCollection) continue;
 
-            float dSq = (coin.transform.position - center).sqrMagnitude;
-            if (dSq > rangeSq) continue;
-            if (dSq > bestDistSq)
-            {
-                bestDistSq = dSq;
-                best = coin;
-            }
+            Vector3 flat = coin.transform.position - origin;
+            flat.y = 0f;
+            float distSq = flat.sqrMagnitude;
+            if (distSq > rangeSq) continue;
+
+            float dist = Mathf.Sqrt(distSq);
+            float lateral = Mathf.Abs(Vector3.Dot(flat, right));
+            if (!IsBetterCoinTarget(dist, lateral, bestDist, bestLateral, sameDistanceMeters))
+                continue;
+
+            best = coin;
+            bestDist = dist;
+            bestLateral = lateral;
         }
 
         return best;
+    }
+
+    /// <summary>
+    /// Furthest coin wins. Inside a small distance band, the one farther off the nose wins
+    /// (car in the middle, one coin ahead and one to the left at the same distance → left).
+    /// </summary>
+    private static bool IsBetterCoinTarget(
+        float dist,
+        float lateral,
+        float bestDist,
+        float bestLateral,
+        float sameDistanceMeters)
+    {
+        if (bestDist < 0f)
+            return true;
+        if (dist > bestDist + sameDistanceMeters)
+            return true;
+        if (bestDist > dist + sameDistanceMeters)
+            return false;
+
+        if (lateral > bestLateral + 0.35f)
+            return true;
+        if (bestLateral > lateral + 0.35f)
+            return false;
+        return dist > bestDist;
     }
 
     private void EnsurePlayerCar()
@@ -200,11 +316,16 @@ public class CoinCollectingFriend : MonoBehaviour
             playerCar = gm.ActiveCar;
     }
 
-    private float GetRuntimeMoveSpeed()
+    private float GetRuntimeMoveSpeed(float chaseSeconds)
     {
-        if (playerCar != null)
-            return Mathf.Max(0.1f, playerCar.EffectiveMaxSpeed * CarMaxSpeedMultiplier);
-        return Mathf.Max(0.1f, fallbackMoveSpeed);
+        float speed = playerCar != null
+            ? Mathf.Max(0.1f, playerCar.EffectiveMaxSpeed * CarMaxSpeedMultiplier)
+            : Mathf.Max(0.1f, fallbackMoveSpeed);
+
+        float late = chaseSeconds - CatchupAfterSeconds;
+        if (late > 0f)
+            speed *= Mathf.Pow(CatchupGrowthPerSecond, late);
+        return speed;
     }
 
     public void ApplySkillStats(float collectionRange, float cooldownSeconds, int valueBonusPerCoin)
@@ -220,5 +341,8 @@ public class CoinCollectingFriend : MonoBehaviour
     }
 
     public float AuthoredBaseCooldown => Mathf.Max(0.05f, collectionCooldown);
+    public float CollectionCooldownRemaining =>
+        isActiveAndEnabled && _collectionCooldownActive ? Mathf.Max(0f, _cooldownRemaining) : 0f;
+    public float CollectionCooldownDuration => Mathf.Max(0.05f, collectionCooldown);
     public float AuthoredBaseRange => Mathf.Max(0.1f, searchRangeFromPlayer);
 }

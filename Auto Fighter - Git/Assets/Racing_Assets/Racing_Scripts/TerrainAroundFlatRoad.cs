@@ -198,7 +198,7 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
     /// </summary>
     private void EnsureAllSceneTerrainsPrepared()
     {
-        Terrain[] found = FindObjectsOfType<Terrain>();
+        Terrain[] found = ActiveSceneTerrains();
         for (int i = 0; i < found.Length; i++)
         {
             Terrain t = found[i];
@@ -520,7 +520,7 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
 
         ComputePathBoundsXZ(_polyScratch, sculptMargin, out float pMinX, out float pMaxX, out float pMinZ, out float pMaxZ);
 
-        Terrain[] sceneTerrains = FindObjectsOfType<Terrain>();
+        Terrain[] sceneTerrains = ActiveSceneTerrains();
         LastOverlappingTerrainCount = TrackTerrainOverlap.CollectFromPath(
             _pathScratch, sculptMargin, _overlapScratch, sceneTerrains);
 
@@ -627,7 +627,7 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
                 for (int y = 0; y < res; y++)
                 for (int x = 0; x < res; x++)
                     dst[y, x] = baseline[y, x];
-                td.SetHeights(0, 0, dst);
+                ApplyHeightsFast(td, dst);
                 CloseAllHoles(td);
                 RefreshTerrainCollider(terrain, td);
                 LastSculptedTerrainCount++;
@@ -766,7 +766,7 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
                 }
             }
 
-            td.SetHeights(0, 0, dst);
+            ApplyHeightsFast(td, dst);
             CloseAllHoles(td);
             RefreshTerrainCollider(terrain, td);
             LastSculptedTerrainCount++;
@@ -865,6 +865,25 @@ public sealed class TerrainAroundFlatRoad : MonoBehaviour
             if (layers[i] == null) continue;
             td.SetDetailLayer(0, 0, i, (int[,])layers[i].Clone());
         }
+    }
+
+    /// <summary>Active terrains only. FindObjectsOfType also walks inactive assets and is much slower.</summary>
+    private static Terrain[] ActiveSceneTerrains()
+    {
+        Terrain[] active = Terrain.activeTerrains;
+        return active != null ? active : System.Array.Empty<Terrain>();
+    }
+
+    /// <summary>
+    /// SetHeights rebuilds LOD, basemap, and details on every call.
+    /// DelayLOD writes the samples, then one SyncHeightmap does that work once.
+    /// </summary>
+    private static void ApplyHeightsFast(TerrainData td, float[,] dst)
+    {
+        if (td == null || dst == null)
+            return;
+        td.SetHeightsDelayLOD(0, 0, dst);
+        td.SyncHeightmap();
     }
 
     private static void RefreshTerrainCollider(Terrain terrain, TerrainData td)

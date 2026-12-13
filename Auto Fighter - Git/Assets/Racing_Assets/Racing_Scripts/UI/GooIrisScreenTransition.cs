@@ -600,6 +600,53 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
         DialogueUI.RefreshHostSortForIris();
     }
 
+    Coroutine _expelCr;
+
+    /// <summary>
+    /// Violent shake, then a hard cut to black. The goo iris stays sealed and opens on the main menu.
+    /// The current save is deleted before the load.
+    /// </summary>
+    public void BeginExpulsionToMainMenu(RectTransform shakeRoot, string menuSceneName = "MainMenu_Racer")
+    {
+        if (_expelCr != null)
+            return;
+        _expelCr = StartCoroutine(CoExpelToMainMenu(shakeRoot, menuSceneName));
+    }
+
+    IEnumerator CoExpelToMainMenu(RectTransform shakeRoot, string menuSceneName)
+    {
+        Vector2 rest = shakeRoot != null ? shakeRoot.anchoredPosition : Vector2.zero;
+        CameraFollow camera = Camera.main != null ? Camera.main.GetComponent<CameraFollow>() : null;
+        camera?.BeginPersistentShake(2.4f, 34, 170f);
+
+        const float duration = 0.72f;
+        float t = 0f;
+        while (t < duration)
+        {
+            t += Time.unscaledDeltaTime;
+            float amp = Mathf.Lerp(28f, 96f, Mathf.Clamp01(t / duration));
+            if (shakeRoot != null)
+                shakeRoot.anchoredPosition = rest + UnityEngine.Random.insideUnitCircle * amp;
+            yield return null;
+        }
+
+        camera?.EndPersistentShake();
+
+        // Cut. Do not animate the iris closed.
+        SnapSealed(restoreDefaultSort: false);
+        SetSortOrder(SortOverDialogue);
+        PendingOpenAfterSceneLoad = true;
+
+        NarrativeDirector.WipeProfileAfterExpulsion();
+        TimeScaleHub.ForceClearAll();
+        TimeScaleHub.ForceClearAllPauses();
+        Time.timeScale = 1f;
+
+        _expelCr = null;
+        if (!string.IsNullOrEmpty(menuSceneName))
+            SceneManager.LoadScene(menuSceneName);
+    }
+
     /// <summary>Open the hole onto whatever is under the sealed goo (skill tree + dialogue), then restore default sort.</summary>
     public IEnumerator CoOpenRevealingDialogue()
     {

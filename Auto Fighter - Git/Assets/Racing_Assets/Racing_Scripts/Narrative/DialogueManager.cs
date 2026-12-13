@@ -35,13 +35,29 @@ public class DialogueManager : MonoBehaviour
         public int index;
     }
 
+    /// <summary>One presented line, so left/right can replay it without restarting the sequence.</summary>
+    private struct ScrubFrame
+    {
+        public DialogueLineData[] lines;
+        public int index;
+    }
+
     private DialogueSequenceSO _currentSequence;
     private int _currentLineIndex;
     private readonly List<DialogueFrame> _frames = new List<DialogueFrame>(4);
     private readonly List<int> _choiceIndexMap = new List<int>(DialogueChoiceOption.MaxCount);
     private readonly List<string> _choiceLabels = new List<string>(DialogueChoiceOption.MaxCount);
+    private readonly List<DialogueChoiceTone> _choiceTones = new List<DialogueChoiceTone>(DialogueChoiceOption.MaxCount);
     private bool _awaitingPlayerChoice;
+    private bool _expelInProgress;
+
+    /// <summary>True while a choice is kicking the player out of this save.</summary>
+    public bool IsExpelling => _expelInProgress;
     private bool _advanceRequested;
+    private bool _replayRequested;
+    private bool _replaying;
+    private readonly List<ScrubFrame[]> _lineHistory = new List<ScrubFrame[]>(16);
+    private int _historyCursor = -1;
     private bool _pausedBySequence;
     private Coroutine _playRoutine;
     private bool _isPlaying;
@@ -129,11 +145,46 @@ public class DialogueManager : MonoBehaviour
         Instance = this;
     }
 
+    private void OnEnable()
+    {
+        RacingInputReader.PromptDeviceChanged += HandlePromptDeviceChanged;
+    }
+
+    private void OnDisable()
+    {
+        RacingInputReader.PromptDeviceChanged -= HandlePromptDeviceChanged;
+    }
+
     private void OnDestroy()
     {
         ReleaseSequencePause();
+        RacingInputReader.PromptDeviceChanged -= HandlePromptDeviceChanged;
         if (Instance == this)
             Instance = null;
+    }
+
+    void HandlePromptDeviceChanged()
+    {
+        if (!_isPlaying || dialogueUI == null)
+            return;
+
+        dialogueUI.RefreshAdvanceHint();
+        DialogueLineData line = GetCurrentLine();
+        if (line == null)
+            return;
+
+        if (_awaitingPlayerChoice || dialogueUI.IsShowingChoices)
+        {
+            CollectPlayableChoices(line, _choiceIndexMap, _choiceLabels, _choiceTones);
+            dialogueUI.RefreshChoiceLabels(_choiceLabels.ToArray());
+            return;
+        }
+
+        if (line.promptPlayerChoice)
+            return;
+
+        dialogueUI.ReplaceResolvedSpeaker(NarrativeTokens.Resolve(line.speakerName));
+        dialogueUI.ReplaceResolvedBody(NarrativeTokens.Resolve(line.text));
     }
 
     private void Update()
@@ -144,6 +195,17 @@ public class DialogueManager : MonoBehaviour
         // also skip the sequence that just started this frame.
         if (Time.frameCount == _suppressAdvanceFrame)
             return;
+
+        if (Input.GetKeyDown(KeyCode.LeftArrow))
+        {
+            ScrubDialogue(-1);
+            return;
+        }
+        if (Input.GetKeyDown(KeyCode.RightArrow))
+        {
+            ScrubDialogue(1);
+            return;
+        }
 
         // Choice rows own click / south / space while a response list is up.
         if (_awaitingPlayerChoice || (dialogueUI != null && dialogueUI.IsShowingChoices))
@@ -195,6 +257,10 @@ public class DialogueManager : MonoBehaviour
         _currentLineIndex = 0;
         _frames.Clear();
         _frames.Add(new DialogueFrame { lines = sequence.lines, index = 0 });
+        _lineHistory.Clear();
+        _historyCursor = -1;
+        _replayRequested = false;
+        _replaying = false;
         _awaitingPlayerChoice = false;
         _advanceRequested = false;
         _isPlaying = true;
@@ -207,6 +273,8 @@ public class DialogueManager : MonoBehaviour
             ReleaseSequencePause();
 
         dialogueUI?.Show();
+        if (dialogueUI != null)
+            dialogueUI.SetSequenceCaption(sequence != null ? sequence.name : "");
 
         // Per-sequence option: keep game canvas visible for skill-tree/tutorial dialogue.
         // In-run pickups must NOT pull up the skill tree over the track.
@@ -265,7 +333,7 @@ public class DialogueManager : MonoBehaviour
             if (line.delayBeforeShow > 0f)
             {
                 float t = 0f;
-                while (t < line.delayBeforeShow)
+                while (t < line.delayBeforeShow && !_replayRequested && !_advanceRequested)
                 {
                     if (!_isPlaying) yield break;
                     t += Time.unscaledDeltaTime;
@@ -274,12 +342,18 @@ public class DialogueManager : MonoBehaviour
             }
 
             if (!_isPlaying) yield break;
+            if (ConsumeReplay())
+                continue;
+            // Right during the lead-in shows this line instead of jumping past it.
+            _advanceRequested = false;
 
             if (line.promptPlayerChoice)
             {
                 IEnumerator choice = PlayChoiceLine(line);
                 while (_isPlaying && choice.MoveNext())
                     yield return choice.Current;
+                if (ConsumeReplay())
+                    continue;
                 continue;
             }
 
@@ -295,28 +369,34 @@ public class DialogueManager : MonoBehaviour
                 blob.blob2FillColor,
                 blob.blob2RimColor);
 
+            RecordPresentedLine();
             NotePresentedLine();
 
             if (line.autoAdvance)
             {
                 float wait = line.autoAdvanceSeconds;
                 float t = 0f;
-                while (t < wait)
+                while (t < wait && !_replayRequested && !_advanceRequested)
                 {
                     if (!_isPlaying) yield break;
                     t += Time.unscaledDeltaTime;
                     yield return null;
                 }
                 if (!_isPlaying) yield break;
+                if (ConsumeReplay())
+                    continue;
+                _advanceRequested = false;
                 StepTopFrame();
             }
             else
             {
                 _advanceRequested = false;
                 yield return null;
-                while (_isPlaying && !_advanceRequested)
+                while (_isPlaying && !_advanceRequested && !_replayRequested)
                     yield return null;
                 if (!_isPlaying) yield break;
+                if (ConsumeReplay())
+                    continue;
                 _advanceRequested = false;
                 StepTopFrame();
             }
@@ -328,7 +408,7 @@ public class DialogueManager : MonoBehaviour
 
     private IEnumerator PlayChoiceLine(DialogueLineData line)
     {
-        CollectPlayableChoices(line, _choiceIndexMap, _choiceLabels);
+        CollectPlayableChoices(line, _choiceIndexMap, _choiceLabels, _choiceTones);
         if (_choiceLabels.Count == 0)
         {
             Debug.LogWarning(
@@ -349,32 +429,52 @@ public class DialogueManager : MonoBehaviour
 
         int pickedSlot = -1;
         int[] choiceMap = _choiceIndexMap.ToArray();
-        DialogueBlobColorSet blob = _currentSequence.GetBlobColors(line.speakerTag);
+        DialogueChoiceTone openingTone = _choiceTones.Count > 0 ? _choiceTones[0] : DialogueChoiceTone.Neutral;
+        DialogueBlobColorSet blob = _currentSequence.GetChoiceColors(openingTone);
         dialogueUI.SetChoicePrompt(
             blob.blob1FillColor,
             blob.blob1RimColor,
             blob.blob2FillColor,
             blob.blob2RimColor,
             _choiceLabels.ToArray(),
+            _choiceTones.ToArray(),
+            _currentSequence.GetChoiceColors(DialogueChoiceTone.Positive),
+            _currentSequence.GetChoiceColors(DialogueChoiceTone.Negative),
+            _currentSequence.GetChoiceColors(DialogueChoiceTone.Neutral),
             slot => pickedSlot = slot);
 
+        RecordPresentedLine();
         NotePresentedLine();
 
-        while (_isPlaying && pickedSlot < 0)
+        while (_isPlaying && pickedSlot < 0 && !_replayRequested && !_advanceRequested)
             yield return null;
 
         _awaitingPlayerChoice = false;
-        _advanceRequested = false;
         if (!_isPlaying) yield break;
+        if (_replayRequested)
+            yield break;
+        if (_advanceRequested)
+        {
+            _advanceRequested = false;
+            dialogueUI?.HideChoices();
+            StepTopFrame();
+            yield break;
+        }
+        _advanceRequested = false;
 
         int choiceIndex = choiceMap[Mathf.Clamp(pickedSlot, 0, choiceMap.Length - 1)];
         TakeChoice(line, choiceIndex);
     }
 
-    private static void CollectPlayableChoices(DialogueLineData line, List<int> indexMap, List<string> labels)
+    private static void CollectPlayableChoices(
+        DialogueLineData line,
+        List<int> indexMap,
+        List<string> labels,
+        List<DialogueChoiceTone> tones)
     {
         indexMap.Clear();
         labels.Clear();
+        if (tones != null) tones.Clear();
         if (line == null || line.choices == null) return;
 
         int count = Mathf.Min(DialogueChoiceOption.MaxCount, line.choices.Length);
@@ -385,6 +485,8 @@ public class DialogueManager : MonoBehaviour
                 continue;
             indexMap.Add(i);
             labels.Add(NarrativeTokens.Resolve(choice.optionText));
+            if (tones != null)
+                tones.Add(choice.tone);
         }
     }
 
@@ -406,6 +508,15 @@ public class DialogueManager : MonoBehaviour
         if (!string.IsNullOrEmpty(choice.setStoryFlagOnPick))
             NarrativeDirector.SetStoryFlag(choice.setStoryFlagOnPick);
 
+        if (choice.expelPlayerOnPick)
+        {
+            _expelInProgress = true;
+            _frames.Clear();
+            RectTransform shakeRoot = dialogueUI != null ? dialogueUI.OverlayHost : null;
+            GooIrisScreenTransition.EnsureExists().BeginExpulsionToMainMenu(shakeRoot);
+            return;
+        }
+
         DialogueLineData[] follow = choice.followUpLines;
         bool hasFollow = follow != null && follow.Length > 0;
 
@@ -420,6 +531,81 @@ public class DialogueManager : MonoBehaviour
         StepTopFrame();
         if (hasFollow)
             _frames.Add(new DialogueFrame { lines = follow, index = 0 });
+    }
+
+    /// <summary>Left replays the previous line. Right replays the next one, or steps the live sequence.</summary>
+    private void ScrubDialogue(int direction)
+    {
+        if (!_isPlaying || _expelInProgress || direction == 0)
+            return;
+
+        if (direction < 0)
+        {
+            if (_historyCursor <= 0)
+                return;
+            _historyCursor--;
+            RestoreHistory(_historyCursor);
+            BeginReplay();
+            return;
+        }
+
+        if (_historyCursor >= 0 && _historyCursor < _lineHistory.Count - 1)
+        {
+            _historyCursor++;
+            RestoreHistory(_historyCursor);
+            BeginReplay();
+            return;
+        }
+
+        _advanceRequested = true;
+        if (_awaitingPlayerChoice)
+        {
+            _awaitingPlayerChoice = false;
+            dialogueUI?.HideChoices();
+        }
+    }
+
+    private void BeginReplay()
+    {
+        _replaying = true;
+        _replayRequested = true;
+        _advanceRequested = false;
+        _awaitingPlayerChoice = false;
+        dialogueUI?.HideChoices();
+    }
+
+    private bool ConsumeReplay()
+    {
+        if (!_replayRequested)
+            return false;
+        _replayRequested = false;
+        return true;
+    }
+
+    private void RecordPresentedLine()
+    {
+        if (_replaying)
+        {
+            _replaying = false;
+            return;
+        }
+
+        if (_historyCursor >= 0 && _historyCursor < _lineHistory.Count - 1)
+            _lineHistory.RemoveRange(_historyCursor + 1, _lineHistory.Count - (_historyCursor + 1));
+
+        var copy = new ScrubFrame[_frames.Count];
+        for (int i = 0; i < _frames.Count; i++)
+            copy[i] = new ScrubFrame { lines = _frames[i].lines, index = _frames[i].index };
+        _lineHistory.Add(copy);
+        _historyCursor = _lineHistory.Count - 1;
+    }
+
+    private void RestoreHistory(int cursor)
+    {
+        ScrubFrame[] copy = _lineHistory[cursor];
+        _frames.Clear();
+        for (int i = 0; i < copy.Length; i++)
+            _frames.Add(new DialogueFrame { lines = copy[i].lines, index = copy[i].index });
     }
 
     private void StepTopFrame()
@@ -462,6 +648,20 @@ public class DialogueManager : MonoBehaviour
 
     private void EndSequence()
     {
+        if (_expelInProgress)
+        {
+            _isPlaying = false;
+            _awaitingPlayerChoice = false;
+            _advanceRequested = false;
+            _frames.Clear();
+            if (_playRoutine != null)
+            {
+                StopCoroutine(_playRoutine);
+                _playRoutine = null;
+            }
+            return;
+        }
+
         _isPlaying = false;
         _awaitingPlayerChoice = false;
         _advanceRequested = false;
@@ -471,8 +671,6 @@ public class DialogueManager : MonoBehaviour
             StopCoroutine(_playRoutine);
             _playRoutine = null;
         }
-
-        ReleaseSequencePause();
 
         DialogueSequenceSO completed = _currentSequence;
         _currentSequence = null;
@@ -489,6 +687,17 @@ public class DialogueManager : MonoBehaviour
             FinishSequenceBookkeeping(completed);
             return;
         }
+
+        // A line over the RUN card fades out before the card, the camera, and the clock resume.
+        if (RunStartIntroUI.IsCardShowing && !_holdUiAfterComplete && dialogueUI != null)
+        {
+            bool hidCanvas = _hidGameCanvasForCurrentSequence;
+            _hidGameCanvasForCurrentSequence = false;
+            dialogueUI.PlayDismiss(() => FinishDismissedRunCardSequence(completed, hidCanvas));
+            return;
+        }
+
+        ReleaseSequencePause();
 
         if (_holdUiAfterComplete)
         {
@@ -511,6 +720,23 @@ public class DialogueManager : MonoBehaviour
             uiManagerRacing?.SetGameplayCanvasInputLocked(false);
         }
 
+        FinishSequenceBookkeeping(completed);
+    }
+
+    private void FinishDismissedRunCardSequence(DialogueSequenceSO completed, bool hidCanvas)
+    {
+        ReleaseSequencePause();
+        dialogueUI?.Hide();
+
+        if (hidCanvas)
+        {
+            if (uiManagerRacing != null)
+                uiManagerRacing.SetGameCanvasVisible(true);
+            else if (gameCanvasToEnableWhenSequenceEnds != null)
+                gameCanvasToEnableWhenSequenceEnds.SetActive(true);
+        }
+
+        uiManagerRacing?.SetGameplayCanvasInputLocked(false);
         FinishSequenceBookkeeping(completed);
     }
 

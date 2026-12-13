@@ -42,7 +42,11 @@ public class CameraFollow : MonoBehaviour
     [SerializeField] private float mapPeekRampIn = 0.10f;       // seconds
     [SerializeField] private float mapPeekRampOut = 0.18f;      // seconds
 
-
+    [Header("Look Behind (Hold R3 / C)")]
+    [Tooltip("Seconds to swing the chase camera 180° while R3 / C is held or released.")]
+    [SerializeField, Min(0.05f)] private float lookBehindBlendSeconds = 0.14f;
+    [Tooltip("Extra heading catch-up while flipping into / out of look-behind.")]
+    [SerializeField, Min(1f)] private float lookBehindFlipLagMul = 3.5f;
 
     [Header("FOV Animation")]
     [Tooltip("Curve speed for FOV lerp. Higher = faster.")]
@@ -85,7 +89,7 @@ public class CameraFollow : MonoBehaviour
 
     [Header("Drift Camera Tremor")]
     [Tooltip("Maximum local positional shake while drifting. Keep this small.")]
-    [SerializeField, Min(0f)] private float driftTremorStrength = 0.045f;
+    [SerializeField, Min(0f)] private float driftTremorStrength = 0.0225f;
     [Tooltip("How rapidly the small drift tremors change direction.")]
     [SerializeField, Min(0f)] private float driftTremorFrequency = 28f;
     [Tooltip("How quickly the tremor fades in and out with drifting.")]
@@ -197,6 +201,7 @@ public class CameraFollow : MonoBehaviour
     private Transform _voidAimChild;
     private float _voidWallPull;
     private float _voidWallPullVel;
+    private float _voidWallRawPull;
     private Vector3 _voidHoldLocal;
     private Vector3 _voidBarrierOffset;
     private Quaternion _voidFreeRot = Quaternion.identity;
@@ -221,6 +226,12 @@ public class CameraFollow : MonoBehaviour
     /// <summary>True from the static preview frame through the end of the impact hold. TV static stays put until this clears.</summary>
     public static bool ImpactStaticLocked { get; private set; }
 
+    /// <summary>
+    /// 0–1 geometric demand for the void-wall camera compress (before pose smooth).
+    /// RacingVoidWall uses this so screen goo / iris starts when the chase cam begins zooming in.
+    /// </summary>
+    public float VoidWallCameraCompress01 => _voidWallRawPull;
+
     // Screen shake state
     private float shakeTimer = 0f;
     private float shakeDuration = 0f;
@@ -235,6 +246,7 @@ public class CameraFollow : MonoBehaviour
     private float _turnLagSharpnessBlend;
     private Coroutine _mapPeekCR;
     private bool _mapPeekHeld;
+    private float _lookBehindBlend;
 
     // FOV animation state
     private float _startFOV;
@@ -862,6 +874,26 @@ public class CameraFollow : MonoBehaviour
         if (smoothedForward == Vector3.zero)
             smoothedForward = targetForwardFlat;
 
+        // Hold look-behind (R3 / C), same pattern as map-peek FOV hold.
+        bool lookBehindHeld = RacingInputReader.Instance != null && RacingInputReader.Instance.LookBehindHeld;
+        float lookBehindTarget = lookBehindHeld ? 1f : 0f;
+        float lookBehindStep = Time.deltaTime / Mathf.Max(0.05f, lookBehindBlendSeconds);
+        _lookBehindBlend = Mathf.MoveTowards(_lookBehindBlend, lookBehindTarget, lookBehindStep);
+        float lookBehindT = Mathf.SmoothStep(0f, 1f, _lookBehindBlend);
+        Vector3 chaseForwardFlat = Vector3.Slerp(targetForwardFlat, -targetForwardFlat, lookBehindT).normalized;
+        if (chaseForwardFlat.sqrMagnitude < 0.0001f)
+            chaseForwardFlat = targetForwardFlat;
+
+        // Snappier 180° swing while entering / exiting look-behind.
+        if (_lookBehindBlend > 0.001f && _lookBehindBlend < 0.999f)
+        {
+            float flipLag = Mathf.Max(rotationLag * lookBehindFlipLagMul, 12f);
+            smoothedForward = Vector3.Slerp(
+                smoothedForward,
+                chaseForwardFlat,
+                1f - Mathf.Exp(-flipLag * Time.deltaTime));
+        }
+
         // Smoothed: the multiplier reads the camera's own view, so an instant value can feed back and wobble.
         _offCenterLagMul = Mathf.Lerp(_offCenterLagMul, ComputeOffCenterLagMultiplier(), 1f - Mathf.Exp(-6f * Time.deltaTime));
 
@@ -874,7 +906,7 @@ public class CameraFollow : MonoBehaviour
             CaptureTrickCameraLock();
 
         if (!inAirTrickMode && _wasInAirTrickMode)
-            BeginTrickCameraRelease(targetForwardFlat);
+            BeginTrickCameraRelease(chaseForwardFlat);
 
         _wasInAirTrickMode = inAirTrickMode;
 
@@ -903,7 +935,7 @@ public class CameraFollow : MonoBehaviour
         else if (useTrickLockPose && _trickCameraBlend > 0.001f)
         {
             // Blending into freeze only — mix toward locked pose.
-            ComputeNormalFollow(targetForwardFlat, out Vector3 normalPos, out Quaternion normalRot);
+            ComputeNormalFollow(chaseForwardFlat, out Vector3 normalPos, out Quaternion normalRot);
             Vector3 trickPos = ComputeTrickPositionFollow();
             basePos = Vector3.Lerp(normalPos, trickPos, blendT);
             Quaternion trickAimed = AirLockDesired(_trickLockRotation, basePos);
@@ -912,7 +944,7 @@ public class CameraFollow : MonoBehaviour
         else
         {
             // Normal follow (including mid-air / post-landing trick release).
-            ComputeNormalFollow(targetForwardFlat, out basePos, out baseRot);
+            ComputeNormalFollow(chaseForwardFlat, out basePos, out baseRot);
         }
 
         Vector3 freePos = basePos;
@@ -935,7 +967,7 @@ public class CameraFollow : MonoBehaviour
             UpdateUnifiedAutoFov(Time.deltaTime);
 
         if (!fullyLocked)
-            _prevTargetForwardFlat = targetForwardFlat;
+            _prevTargetForwardFlat = chaseForwardFlat;
 
         HandleMapPeekInput();
     }
@@ -1401,7 +1433,8 @@ public class CameraFollow : MonoBehaviour
     private void ApplyVoidWallBarrier(ref Vector3 basePos, ref Quaternion baseRot)
     {
         float dt = Time.deltaTime;
-        if (dt < 1e-5f)
+        // A hitch frame has no scaled time, but a real pause (dialogue, results) must hold the camera.
+        if (dt < 1e-5f && Time.timeScale > 1e-4f)
             dt = Time.unscaledDeltaTime;
 
         float rawPull = 0f;
@@ -1438,12 +1471,15 @@ public class CameraFollow : MonoBehaviour
                 _voidHoldLocal = parked - target.position;
         }
 
+        _voidWallRawPull = rawPull;
+
         float smooth = Mathf.Clamp(voidWallPoseSmooth, 0.35f, 1.6f);
         _voidWallPull = Mathf.SmoothDamp(_voidWallPull, rawPull, ref _voidWallPullVel, smooth, Mathf.Infinity, dt);
         if (_voidWallPull < 0.001f && rawPull <= 0f)
         {
             _voidWallPull = 0f;
             _voidWallPullVel = 0f;
+            _voidWallRawPull = 0f;
             return;
         }
 

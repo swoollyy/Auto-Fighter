@@ -131,7 +131,7 @@ MonoBehaviour:
     useSmoothing: 1
     smoothingSubdivisionsPerSegment: 6
     obstacleSpacingByProgress: {x: 19, y: 13}
-    maxActiveObstacles: 25
+    maxActiveObstacles: 45
     minSpawnDistanceAhead: 80
     maxSpawnDistanceAhead: 280
     initialPreSpawnDistance: 200
@@ -730,7 +730,7 @@ MonoBehaviour:
     enableSpawning: 1
     minSpawnIntervalSeconds: 10
     maxSpawnIntervalSeconds: 20
-    maxActiveLogs: 3
+    maxActiveLogs: 6
     allowBothTravelDirections: 1
     towardPlayerDirectionWeight: 0.9
     towardPlayerSpawnMinAhead: 50
@@ -813,11 +813,11 @@ MonoBehaviour:
     useSmoothing: 1
     smoothingSubdivisionsPerSegment: 6
     enableSpawning: 1
-    minSpawnIntervalSeconds: 7
-    maxSpawnIntervalSeconds: 14
-    maxActive: 2
+    minSpawnIntervalSeconds: 5
+    maxSpawnIntervalSeconds: 8
+    maxActive: 4
     minSpawnDistanceAhead: 80
-    maxSpawnDistanceAhead: 120
+    maxSpawnDistanceAhead: 100
     obstacleSpacing: 15
     spawnChancePerSlot: 0.55
     lateralFraction: 0.8
@@ -835,9 +835,9 @@ MonoBehaviour:
     takeoverAutonomousSpawning: 1
     playbackMode: 0
     loop: 1
-    startDelay: 3
-    intervalSeconds: 5
-    intervalJitter: {x: 1, y: 3}
+    startDelay: 2.5
+    intervalSeconds: 4.5
+    intervalJitter: {x: 1, y: 2}
     scaleJitterByProgress: 1
     intervalJitterAtFullProgress: {x: 2, y: 4}
     failedSpawnRetryDelay: 0.35

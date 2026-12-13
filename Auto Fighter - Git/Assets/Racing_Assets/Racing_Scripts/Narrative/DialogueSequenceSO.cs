@@ -28,8 +28,11 @@ public class DialogueSequenceSO : ScriptableObject
     [Tooltip("Blob FX colors when a line uses Speaker Tag = Overseer (also used for ??? before the name reveal).")]
     public DialogueBlobColorSet overseerColors = DialogueBlobColorSet.DefaultOverseer();
 
-    [Tooltip("Blob FX colors when a line uses Speaker Tag = Player.")]
+    [Tooltip("Blob FX colors when a line uses Speaker Tag = Player. Also used when a Positive choice is hovered.")]
     public DialogueBlobColorSet playerColors = DialogueBlobColorSet.DefaultPlayer();
+
+    [Tooltip("Blob FX colors when a Neutral choice is hovered. Paint these on the dialogue sequence asset.")]
+    public DialogueBlobColorSet neutralColors = DialogueBlobColorSet.DefaultNeutral();
 
     [Tooltip("Blob FX colors when a line uses Speaker Tag = Mechanic.")]
     public DialogueBlobColorSet mechanicColors = DialogueBlobColorSet.DefaultMechanic();
@@ -60,10 +63,25 @@ public class DialogueSequenceSO : ScriptableObject
         }
     }
 
+    /// <summary>Blob colors for a hovered player response.</summary>
+    public DialogueBlobColorSet GetChoiceColors(DialogueChoiceTone tone)
+    {
+        switch (tone)
+        {
+            case DialogueChoiceTone.Positive:
+                return playerColors ?? DialogueBlobColorSet.DefaultPlayer();
+            case DialogueChoiceTone.Negative:
+                return overseerColors ?? DialogueBlobColorSet.DefaultOverseer();
+            default:
+                return neutralColors ?? DialogueBlobColorSet.DefaultNeutral();
+        }
+    }
+
     private void Reset()
     {
         overseerColors = DialogueBlobColorSet.DefaultOverseer();
         playerColors = DialogueBlobColorSet.DefaultPlayer();
+        neutralColors = DialogueBlobColorSet.DefaultNeutral();
         mechanicColors = DialogueBlobColorSet.DefaultMechanic();
         taskmasterColors = DialogueBlobColorSet.DefaultTaskmaster();
     }

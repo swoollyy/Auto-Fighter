@@ -10,6 +10,11 @@ using AutoFighter.Core;
 /// Usage in a dialogue line:
 ///   "Welcome back, {player_name}."
 ///   "So you're a {class}, huh?"
+///   "Hold {btn:Drift} to slide."
+///
+/// {btn:ActionName} (also {control:ActionName}) fills with the live binding for
+/// that input action on the device the player is using. Rebinding the action
+/// later updates the word automatically. {btn:Advance} is the dialogue continue key.
 ///
 /// Tokens are case-insensitive. Unknown tokens are left as-is so missing data
 /// is obvious in-game (rather than silently blanking the text).
@@ -76,7 +81,7 @@ public static class NarrativeTokens
             }
 
             string tokenName = text.Substring(open + 1, close - open - 1).Trim();
-            if (tokenName.Length == 0 || !Providers.TryGetValue(tokenName, out var provider))
+            if (!TryResolveToken(tokenName, out string value))
             {
                 // Unknown / empty token: copy the literal chunk (including the braces) and keep scanning.
                 if (sb == null) sb = new StringBuilder(len + 16);
@@ -87,14 +92,39 @@ public static class NarrativeTokens
 
             if (sb == null) sb = new StringBuilder(len + 16);
             sb.Append(text, i, open - i);
-            string value;
-            try { value = provider() ?? string.Empty; }
-            catch { value = string.Empty; }
             sb.Append(value);
             i = close + 1;
         }
 
         return sb != null ? sb.ToString() : text;
+    }
+
+    static bool TryResolveToken(string tokenName, out string value)
+    {
+        value = string.Empty;
+        if (string.IsNullOrEmpty(tokenName)) return false;
+
+        EnsureDefaults();
+
+        int colon = tokenName.IndexOf(':');
+        if (colon > 0 && colon < tokenName.Length - 1)
+        {
+            string key = tokenName.Substring(0, colon).Trim();
+            string arg = tokenName.Substring(colon + 1).Trim();
+            if (string.Equals(key, "btn", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, "control", StringComparison.OrdinalIgnoreCase))
+            {
+                value = DialogueControlPrompts.ForAction(arg);
+                return true;
+            }
+        }
+
+        if (!Providers.TryGetValue(tokenName, out var provider))
+            return false;
+
+        try { value = provider() ?? string.Empty; }
+        catch { value = string.Empty; }
+        return true;
     }
 
     private static void EnsureDefaults()

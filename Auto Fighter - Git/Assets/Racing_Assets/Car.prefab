@@ -912,7 +912,7 @@ MonoBehaviour:
   playerCar: {fileID: 4026302879999614892}
   carryAnchor: {fileID: 633560356949007360}
   collectionCooldown: 8
-  searchRangeFromPlayer: 5
+  searchRangeFromPlayer: 16
   fallbackMoveSpeed: 14
   grabDistance: 0.25
   deliverDistance: 0.25

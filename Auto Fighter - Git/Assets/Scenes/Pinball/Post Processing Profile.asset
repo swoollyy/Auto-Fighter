@@ -52,7 +52,7 @@ MonoBehaviour:
     m_Value: 30
   gaussianMaxRadius:
     m_OverrideState: 1
-    m_Value: 1.5
+    m_Value: 1
   highQualitySampling:
     m_OverrideState: 1
     m_Value: 0
@@ -167,7 +167,7 @@ MonoBehaviour:
     m_Value: 0
   saturation:
     m_OverrideState: 1
-    m_Value: -17.1
+    m_Value: -0.7
 --- !u!114 &3428521052139193309
 MonoBehaviour:
   m_ObjectHideFlags: 3

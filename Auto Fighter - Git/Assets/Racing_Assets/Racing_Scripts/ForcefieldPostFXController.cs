@@ -58,8 +58,16 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     [SerializeField, Min(0f)] private float dofGaussianStartBoost = 10f;
     [Tooltip("Seconds to ease Gaussian Start between the rest and boost values.")]
     [SerializeField, Min(0.05f)] private float dofStartFadeSeconds = 0.5f;
-    [Tooltip("Keep the boost depth of field up this long after the speed effect ends.")]
-    [SerializeField, Min(0f)] private float dofHoldAfterBoost = 0.35f;
+    [Tooltip("Keep the boost depth of field up this long after the speed effect ends. 80% shorter than the old 0.35s hold.")]
+    [SerializeField, Min(0f)] private float dofHoldAfterBoost = 0.07f;
+
+    [Header("Boost Post Exposure")]
+    [Tooltip("Extra Color Adjustments post exposure (EV) while a speed boost is up. Stacks on the void-wall exposure.")]
+    [SerializeField] private float boostExposureEv = 1.35f;
+    [Tooltip("Seconds for the boost exposure to reach full.")]
+    [SerializeField, Min(0.02f)] private float boostExposureFadeIn = 0.06f;
+    [Tooltip("Seconds for the boost exposure to fall off after the boost ends.")]
+    [SerializeField, Min(0.05f)] private float boostExposureFadeOut = 0.6f;
 
     [Header("Cleanup")]
     [SerializeField] private bool resetOnDisable = true;
@@ -92,6 +100,7 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     private static float s_speedDofBlend;
     private static bool s_speedDofGaussian;
     private static int s_speedDofFrame = -1;
+    private static float s_boostExposureBlend;
 
     // Active stacking bursts. Each runs its own independent timeline; contributions are summed each frame.
     private sealed class FxBurst
@@ -338,8 +347,10 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         s_speedDofReleaseAt = -1f;
         s_speedDofBlend = 0f;
         s_speedDofGaussian = false;
+        s_boostExposureBlend = 0f;
         s_speedDofFrame = Time.frameCount;
         ApplySpeedDepthOfField();
+        ApplyVoidPostExposure();
     }
 
     private void LateUpdate()
@@ -564,6 +575,7 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
         {
             s_speedDofFrame = Time.frameCount;
             AdvanceSpeedDepthOfField(dt);
+            AdvanceBoostExposure(dt);
         }
 
         ApplySpeedDepthOfField();
@@ -572,7 +584,11 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
     private void AdvanceSpeedDepthOfField(float dt)
     {
         bool affected = s_speedDofWanted || Time.unscaledTime < s_speedDofPulseUntil;
-        float step = dt / Mathf.Max(0.05f, dofStartFadeSeconds);
+        // Fade in at the authored rate. Fade out in 20% of that time so trigger blur dies 80% sooner.
+        float fadeSeconds = affected
+            ? dofStartFadeSeconds
+            : dofStartFadeSeconds * 0.2f;
+        float step = dt / Mathf.Max(0.05f, fadeSeconds);
 
         if (affected)
             s_speedDofReleaseAt = -1f;
@@ -622,8 +638,28 @@ public sealed class ForcefieldPostFXController : MonoBehaviour
             return;
 
         float exposure = Mathf.Lerp(_basePostExposure, voidNearPostExposure, s_voidProximity01);
+        exposure += boostExposureEv * s_boostExposureBlend;
         _colorAdj.postExposure.overrideState = true;
         _colorAdj.postExposure.value = exposure;
+    }
+
+    void AdvanceBoostExposure(float dt)
+    {
+        bool boosted = (s_speedDofWanted || Time.unscaledTime < s_speedDofPulseUntil)
+            && !ActiveCarOutOfFuel();
+        float seconds = boosted
+            ? Mathf.Max(0.02f, boostExposureFadeIn)
+            : Mathf.Max(0.05f, boostExposureFadeOut);
+        float target = boosted ? 1f : 0f;
+        s_boostExposureBlend = Mathf.MoveTowards(s_boostExposureBlend, target, dt / seconds);
+    }
+
+    static bool ActiveCarOutOfFuel()
+    {
+        CarController car = GameManager_Racing.Instance != null
+            ? GameManager_Racing.Instance.ActiveCar
+            : null;
+        return car != null && car.IsOutOfFuel;
     }
 
     private void SetCA(float intensity)

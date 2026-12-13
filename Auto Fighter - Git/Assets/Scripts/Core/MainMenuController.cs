@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.Serialization;
 using UnityEngine.SceneManagement;
@@ -75,6 +76,7 @@ namespace AutoFighter.Core
 
         private SliderCommitNotifier _cursorSpeedCommitNotifier;
         private float _pendingCursorSpeedValue;
+        private bool _leavingForIntro;
 
         private void Awake()
         {
@@ -285,10 +287,32 @@ namespace AutoFighter.Core
 
         private void OnNameSubmitted(string playerName)
         {
-            if (nameEntryPanel != null) nameEntryPanel.SetActive(false);
-            UpdateModalInputState();
-            RefreshUI();
-            Debug.Log($"[MainMenuController] Player name set to '{playerName}'.");
+            if (_leavingForIntro)
+                return;
+            _leavingForIntro = true;
+            Debug.Log($"[MainMenuController] Player name set to '{playerName}'. Closing iris into the intro.");
+            StartCoroutine(CoCloseIrisAndStartIntro());
+        }
+
+        /// <summary>
+        /// Name entry does not return to the menu. The goo closes over this screen,
+        /// then the gameplay scene opens onto the init dialogue.
+        /// </summary>
+        private IEnumerator CoCloseIrisAndStartIntro()
+        {
+            var iris = GooIrisScreenTransition.EnsureExists();
+            yield return iris.StartCoroutine(iris.CoCloseFully());
+            GooIrisScreenTransition.PendingOpenAfterSceneLoad = true;
+            iris.CoverDialogueForReveal();
+
+            if (string.IsNullOrEmpty(gameplaySceneName))
+            {
+                Debug.LogError("[MainMenuController] Gameplay scene name is empty.");
+                _leavingForIntro = false;
+                yield break;
+            }
+
+            SceneManager.LoadScene(gameplaySceneName);
         }
 
         // ── Reset Save ──────────────────────────────────────────────────────

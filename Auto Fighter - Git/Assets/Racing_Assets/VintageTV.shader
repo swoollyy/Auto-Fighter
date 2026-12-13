@@ -88,7 +88,8 @@ Shader "Hidden/VintageTV"
 
                 // Scanlines
                 float scan = sin((uv.y + t * 0.5) * _ScanlineDensity) * 0.5 + 0.5;
-                float scanMul = lerp(1.0, lerp(0.6, 1.0, scan), _ScanlineStrength);
+                // Lines stay visible, but they no longer pull the picture down into the dark.
+                float scanMul = lerp(1.0, lerp(0.85, 1.0, scan), _ScanlineStrength);
 
                 // Chromatic aberration
                 float2 off = float2(0.002, 0.0) * (_Chromatic * _Intensity);
@@ -103,10 +104,14 @@ Shader "Hidden/VintageTV"
 
                 col *= scanMul;
 
-                // Vignette (idle CRT only — crash bursts drive this to 0 from script)
+                // Vignette (idle CRT only — crash bursts drive this to 0 from script).
+                // Keep the edge falloff, but only apply part of it so corners stay readable.
                 float2 d = uv * 2.0 - 1.0;
                 float vig = saturate(1.0 - dot(d, d) * 0.7);
-                col *= lerp(1.0, vig, saturate(_Vignette) * saturate(min(_Intensity, 1.0)));
+                float vigAmount = saturate(_Vignette) * saturate(min(_Intensity, 1.0)) * 0.45;
+                col *= lerp(1.0, vig, vigAmount);
+
+                col *= lerp(1.0, 1.32, saturate(_Intensity));
 
                 col = lerp(baseCol, col, saturate(_Intensity));
 

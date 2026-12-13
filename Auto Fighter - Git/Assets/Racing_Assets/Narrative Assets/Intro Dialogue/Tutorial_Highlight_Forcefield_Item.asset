@@ -1,0 +1,30 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d14a5359059444f5ad0bd823f46be14b, type: 3}
+  m_Name: Tutorial_Highlight_Forcefield_Item
+  m_EditorClassIdentifier: 
+  startAfterSequence: {fileID: 11400000, guid: f6d24137e0a5729d1b8f4e302d0c5164, type: 2}
+  startWhenSequenceStarts: {fileID: 0}
+  skipIfHasFlag: quest_forcefield_item_equipped
+  targetKind: 3
+  skillTarget: 4100
+  questItem: 0
+  completionMode: 0
+  dismissAfterLineCount: 0
+  holePadding: 9
+  dimColor: {r: 0.05, g: 0.05, b: 0.05, a: 0.92}
+  outlineColor: {r: 1, g: 0.85, b: 0.15, a: 1}
+  outlineThickness: 0.75
+  bobAmplitude: 2.5
+  bobSpeed: 2.2
+  playOnClick: {fileID: 11400000, guid: 07e35248f11683ae2c905f413e1d6275, type: 2}
+  setFlagOnComplete: quest_forcefield_item_equipped

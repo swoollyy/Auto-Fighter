@@ -37,7 +37,7 @@ public class GrappleHook : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float aimConeDot = 0.25f;
 
     static readonly Collider[] OverlapBuffer = new Collider[48];
-    const string RopeBoostId = "grapple_rope";
+    public const string SpeedBoostId = "grapple_rope";
 
     CarController _car;
     Rigidbody _rb;
@@ -98,6 +98,9 @@ public class GrappleHook : MonoBehaviour
     }
 
     public bool IsCoolingDown => Time.time < _cooldownUntil;
+    public float CooldownRemaining => Mathf.Max(0f, _cooldownUntil - Time.time);
+    public float CooldownDuration => Mathf.Max(0.01f, cooldownSeconds);
+    public bool CooldownHudVisible => IsLoadoutActive() && IsCoolingDown;
 
     public void ResetCooldownNow()
     {
@@ -171,8 +174,8 @@ public class GrappleHook : MonoBehaviour
             return;
         }
 
-        RacingObstacle target = FindTarget(out float distance);
-        if (target == null)
+        GrappleAcquire target = FindAcquire(out float distance);
+        if (!target.IsValid)
         {
             HideCrosshair();
             return;
@@ -203,7 +206,7 @@ public class GrappleHook : MonoBehaviour
                     float total = Mathf.Max(0.05f, speedRiseSeconds + speedFallSeconds);
                     float ramp = Mathf.Clamp01(speedFallSeconds / total);
                     // Cap starts tiny and grows with speed actually gained, so a snap cannot pay the full boost.
-                    _car.AddSpeedBoost(RopeBoostId, 0.01f, total, ramp, false);
+                    _car.AddSpeedBoost(SpeedBoostId, 0.01f, total, ramp, false);
                 }
             }
         }
@@ -224,7 +227,7 @@ public class GrappleHook : MonoBehaviour
         float baseExtra = EvaluateRopeExtra(Time.time);
         float extra = _pullScaled ? baseExtra : baseExtra * FlowTierScale;
         if (!_pullScaled && Time.time <= ActiveRiseEnd() && _car != null)
-            _car.SetSpeedBoostPeak(RopeBoostId, Mathf.Max(0.01f, extra));
+            _car.SetSpeedBoostPeak(SpeedBoostId, Mathf.Max(0.01f, extra));
 
         float add = extra - _appliedExtra;
         if (add > 0.02f)
@@ -284,7 +287,7 @@ public class GrappleHook : MonoBehaviour
         if (_car == null)
             return;
         float tail = hold + ween;
-        _car.SetSpeedBoostPeak(RopeBoostId, Mathf.Max(_speedPeak, 0.01f), tail, ween / tail);
+        _car.SetSpeedBoostPeak(SpeedBoostId, Mathf.Max(_speedPeak, 0.01f), tail, ween / tail);
     }
 
     float ActiveRiseEnd()
@@ -335,9 +338,9 @@ public class GrappleHook : MonoBehaviour
         if (_car == null)
             return;
         if (earned < 0.35f)
-            _car.RemoveSpeedBoost(RopeBoostId);
+            _car.RemoveSpeedBoost(SpeedBoostId);
         else
-            _car.SetSpeedBoostPeak(RopeBoostId, earned, fall, 1f);
+            _car.SetSpeedBoostPeak(SpeedBoostId, earned, fall, 1f);
     }
 
     bool IsRopePulling()
@@ -373,13 +376,22 @@ public class GrappleHook : MonoBehaviour
         return peak * (1f - Mathf.SmoothStep(0f, 1f, fall));
     }
 
-    void TryPull(RacingObstacle target)
+    /// <summary>True when an obstacle or beast is inside the hook cone. Used by the first-time pause.</summary>
+    public bool TryGetRangeTarget(out float distance)
     {
-        if (target == null)
+        distance = 0f;
+        if (!GrappleEnabled || IsLatched || _burstPending || _holdBurst)
+            return false;
+        return FindAcquire(out distance).IsValid;
+    }
+
+    void TryPull(GrappleAcquire target)
+    {
+        if (!target.IsValid)
             return;
 
-        _anchor = target.transform;
-        _localCenter = _anchor.InverseTransformPoint(ObstacleCenter(target));
+        _anchor = target.Anchor;
+        _localCenter = _anchor.InverseTransformPoint(target.WorldCenter);
         Vector3 center = AnchorCenter();
         Vector3 to = center - _rb.position;
         to.y = 0f;
@@ -596,16 +608,22 @@ public class GrappleHook : MonoBehaviour
         _anchor = null;
         _rope.enabled = false;
         if (_car != null)
-            _car.RemoveSpeedBoost(RopeBoostId);
+            _car.RemoveSpeedBoost(SpeedBoostId);
         if (startCooldown)
             _cooldownUntil = Time.time + cooldownSeconds;
     }
 
-    RacingObstacle FindTarget(out float distance)
+    struct GrappleAcquire
+    {
+        public Transform Anchor;
+        public Vector3 WorldCenter;
+        public bool IsValid => Anchor != null;
+    }
+
+    GrappleAcquire FindAcquire(out float distance)
     {
         distance = 0f;
-        int projectileLayer = LayerMask.NameToLayer("Projectile");
-        int mask = projectileLayer >= 0 ? 1 << projectileLayer : ~0;
+        int mask = AcquireMask();
         int count = Physics.OverlapSphereNonAlloc(
             transform.position,
             maxAcquireRange,
@@ -613,7 +631,7 @@ public class GrappleHook : MonoBehaviour
             mask,
             QueryTriggerInteraction.Ignore);
 
-        RacingObstacle best = null;
+        GrappleAcquire best = default;
         float bestScore = float.MaxValue;
         Vector3 forward = transform.forward;
         forward.y = 0f;
@@ -630,13 +648,10 @@ public class GrappleHook : MonoBehaviour
             if (col.transform.IsChildOf(transform))
                 continue;
 
-            RacingObstacle obstacle = col.GetComponentInParent<RacingObstacle>();
-            if (obstacle == null || obstacle.SoftCrashConsumed)
-                continue;
-            if (obstacle.GetComponentInParent<SoftCrashHop>() != null)
+            if (!TryResolveAcquire(col, out Transform anchor, out Vector3 center))
                 continue;
 
-            Vector3 to = ObstacleCenter(obstacle) - transform.position;
+            Vector3 to = center - transform.position;
             to.y = 0f;
             float dist = to.magnitude;
             if (dist < 0.5f || dist > maxAcquireRange)
@@ -646,27 +661,144 @@ public class GrappleHook : MonoBehaviour
             if (align < aimConeDot)
                 continue;
 
-            // Closest to the nose line wins. Distance only separates two obstacles on that same line.
+            // Closest to the nose line wins. Distance only separates two targets on that same line.
             float offNose = 1f - align;
             float score = offNose * 100f + dist * 0.15f;
             if (score < bestScore)
             {
                 bestScore = score;
-                best = obstacle;
+                best = new GrappleAcquire { Anchor = anchor, WorldCenter = center };
                 distance = dist;
             }
         }
 
+        ConsiderBeasts(forward, ref best, ref bestScore, ref distance);
         return best;
     }
 
-    void UpdateCrosshair(RacingObstacle target, float distance)
+    void ConsiderBeasts(Vector3 forward, ref GrappleAcquire best, ref float bestScore, ref float distance)
+    {
+        // Beasts are on the Wall layer, so the projectile overlap never sees them.
+        TrackCreature[] creatures = FindObjectsOfType<TrackCreature>();
+        for (int i = 0; i < creatures.Length; i++)
+        {
+            TrackCreature creature = creatures[i];
+            if (creature == null || creature.IsDead || !creature.IsLargeCreature)
+                continue;
+
+            Vector3 center = CreatureCenter(creature);
+            Vector3 to = center - transform.position;
+            to.y = 0f;
+            float dist = to.magnitude;
+            if (dist < 0.5f || dist > maxAcquireRange)
+                continue;
+
+            float align = Vector3.Dot(forward, to / dist);
+            if (align < aimConeDot)
+                continue;
+
+            float offNose = 1f - align;
+            float score = offNose * 100f + dist * 0.15f;
+            if (score >= bestScore)
+                continue;
+
+            bestScore = score;
+            best = new GrappleAcquire { Anchor = creature.transform, WorldCenter = center };
+            distance = dist;
+        }
+    }
+
+    static int AcquireMask()
+    {
+        int mask = 0;
+        // Obstacles the hook already used sit on Projectile. Beasts are scored separately.
+        string[] layers = { "Projectile", "Creatures", "Environment", "Log" };
+        for (int i = 0; i < layers.Length; i++)
+        {
+            int layer = LayerMask.NameToLayer(layers[i]);
+            if (layer >= 0)
+                mask |= 1 << layer;
+        }
+        return mask == 0 ? ~0 : mask;
+    }
+
+    static bool TryResolveAcquire(Collider col, out Transform anchor, out Vector3 center)
+    {
+        anchor = null;
+        center = Vector3.zero;
+
+        // A rock the gorilla has already thrown is a hook target. The same prop
+        // sitting in the world is not.
+        GorillaThrownProp thrownProp = col.GetComponentInParent<GorillaThrownProp>();
+        if (thrownProp != null)
+        {
+            anchor = thrownProp.transform;
+            center = TransformCenter(thrownProp.transform);
+            return true;
+        }
+
+        if (IsEnvironmentProp(col))
+            return false;
+
+        // Beasts live on Wall. Take those before generic obstacles, and do not hook the wall itself.
+        TrackCreature creature = col.GetComponentInParent<TrackCreature>();
+        if (creature != null && !creature.IsDead && creature.IsLargeCreature)
+        {
+            anchor = creature.transform;
+            center = CreatureCenter(creature);
+            return true;
+        }
+
+        int wall = LayerMask.NameToLayer("Wall");
+        if (wall >= 0 && col.gameObject.layer == wall)
+            return false;
+
+        RacingObstacle obstacle = col.GetComponentInParent<RacingObstacle>();
+        if (obstacle != null && !obstacle.SoftCrashConsumed && obstacle.GetComponentInParent<SoftCrashHop>() == null)
+        {
+            anchor = obstacle.transform;
+            center = ObstacleCenter(obstacle);
+            return true;
+        }
+
+        return false;
+    }
+
+    static Vector3 CreatureCenter(TrackCreature creature)
+    {
+        Renderer[] renderers = creature.GetComponentsInChildren<Renderer>();
+        bool any = false;
+        Bounds bounds = default;
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            Renderer renderer = renderers[i];
+            if (renderer == null || !renderer.enabled)
+                continue;
+            if (!any)
+            {
+                bounds = renderer.bounds;
+                any = true;
+            }
+            else
+            {
+                bounds.Encapsulate(renderer.bounds);
+            }
+        }
+
+        if (any)
+            return bounds.center;
+
+        Collider body = creature.GetComponentInChildren<Collider>();
+        return body != null ? body.bounds.center : creature.transform.position;
+    }
+
+    void UpdateCrosshair(GrappleAcquire target, float distance)
     {
         _spin = Mathf.Repeat(_spin + crosshairSpinDegreesPerSecond * Time.deltaTime, 360f);
         float closeness = 1f - Mathf.InverseLerp(maxAcquireRange, minLatchRadius, distance);
         float size = Mathf.Lerp(crosshairSizeFar, crosshairSizeNear, closeness);
 
-        Vector3 point = ObstacleCenter(target);
+        Vector3 point = target.WorldCenter;
         Camera cam = Camera.main;
         Vector3 toCam = cam != null ? cam.transform.position - point : -transform.forward;
         if (toCam.sqrMagnitude < 0.01f)
@@ -725,6 +857,53 @@ public class GrappleHook : MonoBehaviour
         if (_anchor == null)
             return transform.position;
         return _anchor.TransformPoint(_localCenter);
+    }
+
+    static bool IsEnvironmentProp(Collider col)
+    {
+        int environment = LayerMask.NameToLayer("Environment");
+        if (environment < 0 || col == null)
+            return false;
+
+        Transform walk = col.transform;
+        while (walk != null)
+        {
+            if (walk.gameObject.layer == environment)
+                return true;
+            walk = walk.parent;
+        }
+        return false;
+    }
+
+    static Vector3 TransformCenter(Transform root)
+    {
+        if (root == null)
+            return Vector3.zero;
+
+        Renderer[] renderers = root.GetComponentsInChildren<Renderer>();
+        bool any = false;
+        Bounds bounds = default;
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            Renderer renderer = renderers[i];
+            if (renderer == null || !renderer.enabled)
+                continue;
+            if (!any)
+            {
+                bounds = renderer.bounds;
+                any = true;
+            }
+            else
+            {
+                bounds.Encapsulate(renderer.bounds);
+            }
+        }
+
+        if (any)
+            return bounds.center;
+
+        Collider body = root.GetComponentInChildren<Collider>();
+        return body != null ? body.bounds.center : root.position;
     }
 
     static Vector3 ObstacleCenter(RacingObstacle obstacle)
@@ -792,13 +971,11 @@ public class GrappleHook : MonoBehaviour
 
     static bool IsGrapplePressed()
     {
+        if (RacingInputReader.Instance != null)
+            return RacingInputReader.Instance.GrappleDown;
+
         if (Gamepad.current != null && Gamepad.current.leftStickButton.wasPressedThisFrame)
             return true;
-        foreach (Gamepad pad in Gamepad.all)
-        {
-            if (pad != null && pad.leftStickButton.wasPressedThisFrame)
-                return true;
-        }
         Keyboard keyboard = Keyboard.current;
         return keyboard != null && keyboard.fKey.wasPressedThisFrame;
     }

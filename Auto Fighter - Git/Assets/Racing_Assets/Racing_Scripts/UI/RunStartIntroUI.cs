@@ -57,6 +57,26 @@ public class RunStartIntroUI : MonoBehaviour
 
     private bool _builtRuntimeUi;
     private bool _playing;
+    private static RunStartIntroUI _card;
+
+    /// <summary>The RUN card is on screen, including while a line has it frozen.</summary>
+    public static bool IsCardShowing => _card != null && _card._playing;
+
+    /// <summary>
+    /// A line is up, or still fading out, over the run card.
+    /// The card, the camera, and the engine fade hold until this clears.
+    /// </summary>
+    public static bool IsHeldForDialogue
+    {
+        get
+        {
+            if (!IsCardShowing)
+                return false;
+            if (DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying)
+                return true;
+            return DialogueUI.IsAnyDismissing;
+        }
+    }
 
     /// <summary>Inspector-editable CRT settings used for the intro window.</summary>
     public VintageTVLookSettings IntroTvLook => introTvLook;
@@ -73,6 +93,8 @@ public class RunStartIntroUI : MonoBehaviour
     public void PrepareForNewRun()
     {
         _playing = false;
+        if (_card == this)
+            _card = null;
         if (canvasGroup != null)
             canvasGroup.alpha = 0f;
         if (canvas != null)
@@ -93,6 +115,7 @@ public class RunStartIntroUI : MonoBehaviour
             PrepareForNewRun();
 
         _playing = true;
+        _card = this;
         EnsureUi();
         ResolveVintageTv();
 
@@ -124,11 +147,17 @@ public class RunStartIntroUI : MonoBehaviour
         float held = 0f;
         while (held < holdDuration)
         {
-            held += Time.unscaledDeltaTime;
+            if (!IsHeldForDialogue)
+                held += Time.unscaledDeltaTime;
             yield return null;
         }
 
         onAlmostFinished?.Invoke();
+
+        // A line that starts here (drift, or any later run-card tutorial) freezes the
+        // card until that line has faded out. Then the fade below picks up where it left.
+        while (IsHeldForDialogue)
+            yield return null;
 
         // Blend CRT intro look → live void-goo / gameplay CRT in lockstep with the UI fade.
         vintageTv?.EndIntroOverride(fadeOutSeconds);
@@ -139,6 +168,11 @@ public class RunStartIntroUI : MonoBehaviour
             float t = 0f;
             while (t < fadeOutSeconds)
             {
+                if (IsHeldForDialogue)
+                {
+                    yield return null;
+                    continue;
+                }
                 t += Time.unscaledDeltaTime;
                 if (canvasGroup != null)
                     canvasGroup.alpha = Mathf.Lerp(start, 0f, t / fadeOutSeconds);
@@ -156,6 +190,8 @@ public class RunStartIntroUI : MonoBehaviour
             canvas.gameObject.SetActive(false);
 
         _playing = false;
+        if (_card == this)
+            _card = null;
     }
 
     /// <summary>
@@ -304,6 +340,8 @@ public class RunStartIntroUI : MonoBehaviour
         {
             vintageTv?.EndIntroOverride();
             _playing = false;
+            if (_card == this)
+                _card = null;
         }
     }
 }

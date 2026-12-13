@@ -794,6 +794,8 @@ public class RacingSkillTreeManager : MonoBehaviour
         PlayerPrefs.DeleteKey(SprocketsKey);
         OnSprocketsChanged?.Invoke(playerSprockets);
 
+        NarrativeDirector.ClearMenuGuidePrefs();
+        AttentionStarBadge.ResetForNewSession();
         RacingQuestUnlockManager.Instance?.ClearAllData();
         SyncQuestUnlockReveals();
     }

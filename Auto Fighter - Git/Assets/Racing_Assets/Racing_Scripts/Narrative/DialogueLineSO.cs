@@ -80,6 +80,29 @@ public class DialogueBlobColorSet
             blob2RimColor = new Color(1f, 0.84f, 0.25f, 1f),
         };
     }
+
+    public static DialogueBlobColorSet DefaultNeutral()
+    {
+        return new DialogueBlobColorSet
+        {
+            blob1FillColor = new Color(0.10f, 0.10f, 0.11f, 1f),
+            blob1RimColor = new Color(0.78f, 0.78f, 0.82f, 1f),
+            blob2FillColor = new Color(0.16f, 0.16f, 0.18f, 0.85f),
+            blob2RimColor = new Color(0.62f, 0.62f, 0.66f, 1f),
+        };
+    }
+}
+
+/// <summary>
+/// How a player response reads. Hovering it recolors the dialogue box.
+/// Positive uses this sequence's Player colors. Negative uses Overseer colors.
+/// Neutral uses the sequence's Neutral colors.
+/// </summary>
+public enum DialogueChoiceTone
+{
+    Neutral = 0,
+    Positive = 1,
+    Negative = 2,
 }
 
 /// <summary>
@@ -103,6 +126,12 @@ public class DialogueChoiceOption
 
     [Tooltip("Optional story flag set the moment this option is picked (for later triggers).")]
     public string setStoryFlagOnPick = "";
+
+    [Tooltip("Hover color. Positive uses this sequence's Player blob colors. Negative uses Overseer. Neutral uses Neutral Colors on the sequence.")]
+    public DialogueChoiceTone tone = DialogueChoiceTone.Neutral;
+
+    [Tooltip("Picking this kicks the player out. The screen shakes, cuts to black, this save is deleted, and the main menu opens under the goo iris.")]
+    public bool expelPlayerOnPick;
 }
 
 /// <summary>
@@ -119,7 +148,7 @@ public class DialogueLineData
     public string speakerName = "";
 
     [TextArea(2, 5)]
-    [Tooltip("The dialogue text to show. Ignored on player-choice lines — the options replace it.")]
+    [Tooltip("The dialogue text to show. Ignored on player-choice lines — the options replace it. {player_name} and {class} fill in live. {btn:Drift} (or {control:Drift}) fills with the button currently bound to that action for the device in use, and follows rebinds.")]
     public string text = "";
 
     [Tooltip("Optional: portrait sprite for this line. Leave empty to keep previous or use default.")]
