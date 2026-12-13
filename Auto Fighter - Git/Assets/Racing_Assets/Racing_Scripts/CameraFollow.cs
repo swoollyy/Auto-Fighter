@@ -44,10 +44,6 @@ public class CameraFollow : MonoBehaviour
     [SerializeField] private float mapPeekRampIn = 0.10f;       // seconds
     [SerializeField] private float mapPeekRampOut = 0.18f;      // seconds
 
-    [Header("Look Behind (Hold R3 / C)")]
-    [Tooltip("Instant 180° flip of the current chase view while R3 / C is held.")]
-    [SerializeField] private bool lookBehindInstant = true;
-
     [Header("FOV Animation")]
     [Tooltip("Curve speed for FOV lerp. Higher = faster.")]
     [SerializeField] private float fovLerpSpeed = 6f;
@@ -204,7 +200,6 @@ public class CameraFollow : MonoBehaviour
     private float _voidWallRawPull;
     private float _voidWallIrisPull;
     private Vector3 _voidHoldLocal;
-    private bool _lookBehindHeld;
     private Vector3 _voidBarrierOffset;
     private Quaternion _voidFreeRot = Quaternion.identity;
     private bool _voidFreeRotValid;
@@ -880,37 +875,6 @@ public class CameraFollow : MonoBehaviour
         if (smoothedForward == Vector3.zero)
             smoothedForward = targetForwardFlat;
 
-        // Hold look-behind (R3 / C): instantaneous 180° flip of the current view.
-        bool lookBehindHeld = RacingInputReader.Instance != null && RacingInputReader.Instance.LookBehindHeld;
-        bool lookBehindEdge = lookBehindHeld != _lookBehindHeld;
-        Vector3 chaseForwardFlat = targetForwardFlat;
-        if (lookBehindHeld)
-        {
-            if (lookBehindEdge)
-            {
-                // Press: flip whatever heading the player is seeing right now.
-                Vector3 viewFlat = FlattenForward(
-                    _voidFreeRotValid ? (_voidFreeRot * Vector3.forward) : transform.forward,
-                    smoothedForward.sqrMagnitude > 0.0001f ? smoothedForward : targetForwardFlat);
-                chaseForwardFlat = -viewFlat;
-                smoothedForward = chaseForwardFlat;
-            }
-            else
-            {
-                // Hold: stay in reverse chase relative to the car.
-                chaseForwardFlat = -targetForwardFlat;
-                if (lookBehindInstant)
-                    smoothedForward = chaseForwardFlat;
-            }
-        }
-        else if (lookBehindEdge)
-        {
-            chaseForwardFlat = targetForwardFlat;
-            if (lookBehindInstant)
-                smoothedForward = targetForwardFlat;
-        }
-        _lookBehindHeld = lookBehindHeld;
-
         // Smoothed: the multiplier reads the camera's own view, so an instant value can feed back and wobble.
         _offCenterLagMul = Mathf.Lerp(_offCenterLagMul, ComputeOffCenterLagMultiplier(), 1f - Mathf.Exp(-6f * Time.deltaTime));
 
@@ -923,7 +887,7 @@ public class CameraFollow : MonoBehaviour
             CaptureTrickCameraLock();
 
         if (!inAirTrickMode && _wasInAirTrickMode)
-            BeginTrickCameraRelease(chaseForwardFlat);
+            BeginTrickCameraRelease(targetForwardFlat);
 
         _wasInAirTrickMode = inAirTrickMode;
 
@@ -952,7 +916,7 @@ public class CameraFollow : MonoBehaviour
         else if (useTrickLockPose && _trickCameraBlend > 0.001f)
         {
             // Blending into freeze only — mix toward locked pose.
-            ComputeNormalFollow(chaseForwardFlat, out Vector3 normalPos, out Quaternion normalRot);
+            ComputeNormalFollow(targetForwardFlat, out Vector3 normalPos, out Quaternion normalRot);
             Vector3 trickPos = ComputeTrickPositionFollow();
             basePos = Vector3.Lerp(normalPos, trickPos, blendT);
             Quaternion trickAimed = AirLockDesired(_trickLockRotation, basePos);
@@ -961,15 +925,7 @@ public class CameraFollow : MonoBehaviour
         else
         {
             // Normal follow (including mid-air / post-landing trick release).
-            ComputeNormalFollow(chaseForwardFlat, out basePos, out baseRot);
-        }
-
-        // Instant look-behind: hard-snap pose so follow lag cannot soften the 180°.
-        if (lookBehindInstant && (lookBehindHeld || lookBehindEdge) && !fullyLocked)
-        {
-            SnapChasePose(chaseForwardFlat, out basePos, out baseRot);
-            smoothedForward = chaseForwardFlat;
-            _prevTargetForwardFlat = chaseForwardFlat;
+            ComputeNormalFollow(targetForwardFlat, out basePos, out baseRot);
         }
 
         Vector3 freePos = basePos;
@@ -992,7 +948,7 @@ public class CameraFollow : MonoBehaviour
             UpdateUnifiedAutoFov(Time.deltaTime);
 
         if (!fullyLocked)
-            _prevTargetForwardFlat = chaseForwardFlat;
+            _prevTargetForwardFlat = targetForwardFlat;
 
         HandleMapPeekInput();
     }
@@ -1209,24 +1165,6 @@ public class CameraFollow : MonoBehaviour
         Vector3 desiredPos = target.position + lockYaw * FollowOffset;
         float follow = positionFollowSpeed * _offCenterLagMul;
         return Vector3.Lerp(transform.position, desiredPos, follow * Time.deltaTime);
-    }
-
-    /// <summary>Hard chase pose for look-behind — no position/rotation lag.</summary>
-    private void SnapChasePose(Vector3 chaseForwardFlat, out Vector3 basePos, out Quaternion baseRot)
-    {
-        if (chaseForwardFlat.sqrMagnitude < 0.0001f)
-            chaseForwardFlat = Vector3.forward;
-        chaseForwardFlat.y = 0f;
-        if (chaseForwardFlat.sqrMagnitude < 0.0001f)
-            chaseForwardFlat = Vector3.forward;
-        chaseForwardFlat.Normalize();
-
-        Quaternion yawOnly = Quaternion.LookRotation(chaseForwardFlat, Vector3.up);
-        basePos = target.position + yawOnly * FollowOffset;
-        Vector3 e = yawOnly.eulerAngles;
-        e.x = cameraPitch;
-        e.z = 0f;
-        baseRot = AirLockDesired(Quaternion.Euler(e), basePos);
     }
 
     private void ComputeNormalFollow(Vector3 targetForwardFlat, out Vector3 basePos, out Quaternion baseRot)

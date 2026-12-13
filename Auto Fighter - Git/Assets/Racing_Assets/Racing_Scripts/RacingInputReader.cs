@@ -43,7 +43,6 @@ public class RacingInputReader : MonoBehaviour
     private InputAction _zoomInAction;
     private InputAction _zoomOutAction;
     private InputAction _fovPeekAction;
-    private InputAction _lookBehindAction;
     private InputAction _airTricksAction;
     private InputAction _steerVerticalAction;
     private InputAction _trickStickAction;
@@ -68,7 +67,6 @@ public class RacingInputReader : MonoBehaviour
     private Vector2 _panCache;
     private float _zoomCache;
     private bool _fovPeekCache;
-    private bool _lookBehindCache;
 
     public float Steer => _steerCache;
     /// <summary>Left stick Y (or keyboard W/S axis) — driving input only.</summary>
@@ -102,8 +100,6 @@ public class RacingInputReader : MonoBehaviour
     public Vector2 Pan => _panCache;
     public float Zoom => _zoomCache;
     public bool FovPeekHeld => _fovPeekCache;
-    /// <summary>Held look-behind. Keyboard C, controller right-stick click (R3).</summary>
-    public bool LookBehindHeld => _lookBehindCache;
 
     public enum ControlPromptDevice
     {
@@ -193,7 +189,6 @@ public class RacingInputReader : MonoBehaviour
         _fireAction = _racingMap.FindAction("Fire");
         _grappleAction = _racingMap.FindAction("Grapple");
         _fovPeekAction = _racingMap.FindAction("FovPeek");
-        _lookBehindAction = _racingMap.FindAction("LookBehind");
         _airTricksAction = _racingMap.FindAction("AirTricks");
         _steerVerticalAction = _racingMap.FindAction("SteerVertical");
         _trickStickAction = _racingMap.FindAction("TrickStick");
@@ -255,11 +250,6 @@ public class RacingInputReader : MonoBehaviour
 
         var fovPeek = _racingMap.AddAction("FovPeek", InputActionType.Button);
         fovPeek.AddBinding("<Keyboard>/tab");
-
-        // C is free on the keyboard. Right-stick click is R3 / RS.
-        var lookBehind = _racingMap.AddAction("LookBehind", InputActionType.Button);
-        lookBehind.AddBinding("<Keyboard>/c");
-        lookBehind.AddBinding("<Gamepad>/rightStickPress");
 
         var airTricks = _racingMap.AddAction("AirTricks", InputActionType.Button);
         airTricks.AddBinding("<Gamepad>/leftShoulder");
@@ -363,7 +353,6 @@ public class RacingInputReader : MonoBehaviour
             _fireHeldCache = _fireAction != null && _fireAction.IsPressed();
             _grappleDownCache = _grappleAction != null && _grappleAction.triggered;
             _fovPeekCache = _fovPeekAction != null && _fovPeekAction.IsPressed();
-            _lookBehindCache = ReadLookBehindHeld();
         }
         else
         {
@@ -400,18 +389,6 @@ public class RacingInputReader : MonoBehaviour
         _fireHeldCache = false;
         _grappleDownCache = false;
         _fovPeekCache = false;
-        _lookBehindCache = false;
-    }
-
-    private bool ReadLookBehindHeld()
-    {
-        if (_lookBehindAction != null)
-            return _lookBehindAction.IsPressed();
-
-        // Authored assets that predate this action still get R3 / C.
-        if (Gamepad.current != null && Gamepad.current.rightStickButton.isPressed)
-            return true;
-        return Keyboard.current != null && Keyboard.current.cKey.isPressed;
     }
 
     private float ReadSteer()
