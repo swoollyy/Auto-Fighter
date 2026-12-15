@@ -581,10 +581,19 @@ public class ProceduralTrackGenerator : MonoBehaviour
     {
         bool unlimited = keepRetryingUntilSuccess && maxRetries < 0;
         int cap = maxRetries >= 0 ? maxRetries : (unlimited ? int.MaxValue : syncMaxRetries);
+        float t0 = Time.realtimeSinceStartup;
+        Debug.Log(
+            $"[DebugBuilder] GenerateTrackCo ENTER name={name} burst={GenerationBurstSize} " +
+            $"unlimited={unlimited} cap={(unlimited ? -1 : cap)} " +
+            $"segmentCount={segmentCount}");
 
         IEnumerator buildCo = CoTryBuildTrackWithRetries(cap, unlimited);
         while (buildCo.MoveNext())
             yield return buildCo.Current;
+
+        Debug.Log(
+            $"[DebugBuilder] GenerateTrackCo build-retries done succeeded={LastGenerateSucceeded} " +
+            $"attempts={LastGenerationAttempts} elapsed={Time.realtimeSinceStartup - t0:0.00}s");
 
         if (LastGenerateSucceeded)
         {
@@ -594,34 +603,63 @@ public class ProceduralTrackGenerator : MonoBehaviour
             GenerationStatusMessage = planeCount > 0
                 ? $"Sculpting hills near road ({planeCount} planes)..."
                 : "Sculpting hills near road...";
+            Debug.Log($"[DebugBuilder] GenerateTrackCo sculpt start planes={planeCount}");
             yield return null;
 
-            if (terrainAroundFlatRoad != null && terrainAroundFlatRoad.isActiveAndEnabled)
+            // Soft preload / scene reload can destroy the serialized sculpt helper mid-coroutine.
+            TerrainAroundFlatRoad sculptor = terrainAroundFlatRoad;
+            if (sculptor == null)
+                sculptor = GetComponent<TerrainAroundFlatRoad>()
+                    ?? GetComponentInChildren<TerrainAroundFlatRoad>(true)
+                    ?? FindObjectOfType<TerrainAroundFlatRoad>(true);
+            if (sculptor != null)
+                terrainAroundFlatRoad = sculptor;
+
+            if (sculptor != null && sculptor.isActiveAndEnabled)
             {
-                if (terrainAroundFlatRoad.SpreadWorkAcrossFrames)
+                Debug.Log(
+                    $"[DebugBuilder] GenerateTrackCo sculptor={sculptor.name} " +
+                    $"async={sculptor.SpreadWorkAcrossFrames}");
+                if (sculptor.SpreadWorkAcrossFrames)
                 {
-                    IEnumerator sculpt = terrainAroundFlatRoad.ApplyFromTrackAsync(this);
+                    IEnumerator sculpt = sculptor.ApplyFromTrackAsync(this);
                     while (sculpt.MoveNext())
                     {
-                        if (!terrainAroundFlatRoad.isActiveAndEnabled)
+                        if (sculptor == null || !sculptor.isActiveAndEnabled)
+                        {
+                            Debug.LogWarning("[DebugBuilder] GenerateTrackCo sculptor lost mid-sculpt");
                             break;
+                        }
                         yield return sculpt.Current;
                     }
                 }
-                else
-                    terrainAroundFlatRoad.ApplyFromTrackSync(this);
+                else if (sculptor != null)
+                    sculptor.ApplyFromTrackSync(this);
 
-                if (terrainAroundFlatRoad.LastSculptedTerrainCount > 0)
-                    GenerationStatusMessage = $"Terrain ready ({terrainAroundFlatRoad.LastSculptedTerrainCount} planes).";
+                if (sculptor != null && sculptor.LastSculptedTerrainCount > 0)
+                    GenerationStatusMessage = $"Terrain ready ({sculptor.LastSculptedTerrainCount} planes).";
+                Debug.Log(
+                    $"[DebugBuilder] GenerateTrackCo sculpt done " +
+                    $"sculpted={(sculptor != null ? sculptor.LastSculptedTerrainCount : 0)} " +
+                    $"elapsed={Time.realtimeSinceStartup - t0:0.00}s");
+            }
+            else
+            {
+                Debug.LogWarning("[DebugBuilder] GenerateTrackCo NO sculptor (hills may not build)");
             }
 
             // Grass is applied once by GameManager after spawn/physics sync (avoids double paint).
             OnTrackGeneratedSuccessfully?.Invoke(this);
             GenerationStatusMessage = "Track ready.";
+            Debug.Log(
+                $"[DebugBuilder] GenerateTrackCo COMPLETE ready elapsed={Time.realtimeSinceStartup - t0:0.00}s");
         }
         else
         {
             GenerationStatusMessage = "Track generation failed.";
+            Debug.LogError(
+                $"[DebugBuilder] GenerateTrackCo FAILED attempts={LastGenerationAttempts} " +
+                $"elapsed={Time.realtimeSinceStartup - t0:0.00}s");
         }
     }
 
@@ -677,6 +715,9 @@ public class ProceduralTrackGenerator : MonoBehaviour
         LastGenerationAttempts = 0;
         LastGenerateSucceeded = false;
         GenerationStatusMessage = "Generating track...";
+        Debug.Log(
+            $"[DebugBuilder] BuildTrack retries begin burstSize={burstSize} " +
+            $"unlimited={unlimited} maxAttempts={(unlimited ? -1 : maxAttempts)}");
 
         while (!success)
         {
@@ -691,7 +732,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
                 if (absoluteMaxAttempts > 0 && attempt > absoluteMaxAttempts)
                 {
                     Debug.LogError(
-                        $"[ProceduralTrackGenerator] Hit absoluteMaxAttempts ({absoluteMaxAttempts}). Stopping.");
+                        $"[DebugBuilder] Hit absoluteMaxAttempts ({absoluteMaxAttempts}). Stopping.");
                     unlimited = false;
                     break;
                 }
@@ -707,10 +748,14 @@ public class ProceduralTrackGenerator : MonoBehaviour
                 Physics.autoSyncTransforms = prevSync;
                 RestoreRelaxationBaseline();
 
-                if (!success && (attempt % burstSize == 1 || attempt <= 5 || attempt % 25 == 0))
+                if (success)
+                {
+                    Debug.Log($"[DebugBuilder] BuildTrack SUCCESS on attempt {attempt}");
+                }
+                else if (attempt <= 5 || attempt % 10 == 0)
                 {
                     Debug.LogWarning(
-                        $"[ProceduralTrackGenerator] Attempt {attempt} failed: {_lastBuildFailReason}. Retrying...");
+                        $"[DebugBuilder] BuildTrack FAIL attempt={attempt} reason={_lastBuildFailReason}");
                 }
             }
 
@@ -720,7 +765,7 @@ public class ProceduralTrackGenerator : MonoBehaviour
             if (!unlimited && attempt >= maxAttempts)
             {
                 Debug.LogError(
-                    $"[ProceduralTrackGenerator] Track generation failed after {attempt} attempts.");
+                    $"[DebugBuilder] BuildTrack gave up after {attempt} attempts");
                 break;
             }
 
@@ -730,7 +775,9 @@ public class ProceduralTrackGenerator : MonoBehaviour
 
         LastGenerateSucceeded = success;
         if (success)
-            Debug.Log($"[ProceduralTrackGenerator] Track generated successfully after {attempt} attempt(s).");
+            Debug.Log($"[DebugBuilder] BuildTrack retries DONE ok attempts={attempt}");
+        else
+            Debug.LogError($"[DebugBuilder] BuildTrack retries DONE failed attempts={attempt}");
     }
 
     private struct RelaxationBaseline

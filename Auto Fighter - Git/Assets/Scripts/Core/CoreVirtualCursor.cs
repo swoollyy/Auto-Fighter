@@ -59,6 +59,34 @@ namespace AutoFighter.Core
             !ShouldRacingInputReaderManageCursorVisibility();
 
         /// <summary>
+        /// Stays true from Play / Enter InRun until skill tree (or other non-drive UI) is shown.
+        /// Blocks a stuck SkillTree ProgressState from leaving the pointer up during WASD.
+        /// </summary>
+        private static bool _forceGameplayHide;
+
+        /// <summary>
+        /// Hard-hide OS + virtual cursor for driving. Call when entering InRun so a stuck
+        /// skill-tree section cannot leave the pointer on screen during WASD play.
+        /// </summary>
+        public static void ForceHideForGameplay()
+        {
+            _forceGameplayHide = true;
+            if (_instance != null)
+            {
+                _instance.HideCustomCursor();
+                _instance._wasCursorAllowedLastFrame = false;
+            }
+            Cursor.visible = false;
+            Cursor.lockState = CursorLockMode.None;
+        }
+
+        /// <summary>Allow the virtual cursor again (skill tree / menus after a run).</summary>
+        public static void ClearGameplayForceHide()
+        {
+            _forceGameplayHide = false;
+        }
+
+        /// <summary>
         /// When false, <see cref="RacingInputReader"/> must not toggle Cursor.visible.
         /// </summary>
         public static bool ShouldRacingInputReaderManageCursorVisibility()
@@ -925,16 +953,27 @@ namespace AutoFighter.Core
         private static bool IsCursorAllowedForCurrentGameState()
         {
             var gm = global::GameManager_Racing.Instance;
-            if (gm == null) return true;
+            if (gm == null) return !_forceGameplayHide;
 
             if (gm.ProgressState == global::GameManager_Racing.GameProgressState.LoadingRun)
                 return false;
 
             // Hide cursor during active driving, except while a dialogue choice needs the pointer.
-            if (gm.ProgressState == global::GameManager_Racing.GameProgressState.InRun)
+            if (gm.ProgressState == global::GameManager_Racing.GameProgressState.InRun
+                || _forceGameplayHide)
             {
-                var dialogue = DialogueManager.Instance;
-                return dialogue != null && dialogue.IsAwaitingPlayerChoice;
+                // Auto-clear once we're clearly back in garage/menu UI (not mid-load / mid-drive).
+                if (_forceGameplayHide
+                    && gm.ProgressState != global::GameManager_Racing.GameProgressState.InRun
+                    && gm.ProgressState != global::GameManager_Racing.GameProgressState.LoadingRun)
+                {
+                    _forceGameplayHide = false;
+                }
+                else
+                {
+                    var dialogue = DialogueManager.Instance;
+                    return dialogue != null && dialogue.IsAwaitingPlayerChoice;
+                }
             }
 
             // Dialogue keeps the cursor so position carries into skill tree / menus.

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using FMOD.Studio;
 using FMODUnity;
 using UnityEngine;
+using UnityEngine.SceneManagement;
     
 /// <summary>
 /// Spline-locked death wall that never outruns the player. Drive faster and it falls
@@ -13,6 +14,13 @@ using UnityEngine;
 public class RacingVoidWall : MonoBehaviour
 {
     public static RacingVoidWall Instance { get; private set; }
+
+    /// <summary>True when created by <see cref="EnsureExists"/> with no scene wall — prefer authored walls over these.</summary>
+    private bool _runtimeCreated;
+    /// <summary>True after Bind/ForceShowNow until win dismiss / scene clear — LateUpdate must not hide the wall.</summary>
+    private bool _boundForRun;
+    private float _nextHideLogAt;
+    private float _nextChaseLogAt;
         
     [Header("Follow (along track)")]
     [Tooltip("Furthest the wall is allowed behind the player along the road. Shortcuts can exceed this; the wall will not teleport.")]
@@ -205,6 +213,12 @@ public class RacingVoidWall : MonoBehaviour
 
     public bool IsCullArmed => _armed;
     public bool HasConsumedPlayer => _killed;
+    /// <summary>True after Bind/ForceShowNow for the current run.</summary>
+    public bool IsBoundForRun => _boundForRun;
+    /// <summary>True when the slime visual root is active in the hierarchy.</summary>
+    public bool IsChaseVisualActive =>
+        _visualRoot != null && _visualRoot.gameObject.activeInHierarchy
+        && _wallRenderer != null && _wallRenderer.enabled && !_wallRenderer.forceRenderingOff;
 
     /// <summary>
     /// Player-facing side of the visible wall. <paramref name="forward"/> points toward the car.
@@ -274,24 +288,85 @@ public class RacingVoidWall : MonoBehaviour
 
     public static RacingVoidWall EnsureExists()
     {
-        if (Instance != null)
+        // MUST live in the active gameplay scene. A DontDestroyOnLoad wall can ForceShowNow
+        // (renderer=true) and still never draw — URP cameras often only composite the loaded
+        // racing scene, which is why later runs logged OK but showed no chase wall.
+        DestroyDdolOrphans();
+
+        if (Instance != null
+            && Instance.gameObject.scene.IsValid()
+            && Instance.gameObject.scene == SceneManager.GetActiveScene())
+        {
+            if (!Instance.gameObject.activeSelf)
+                Instance.gameObject.SetActive(true);
+            Instance.enabled = true;
             return Instance;
+        }
+
+        if (Instance != null)
+        {
+            Destroy(Instance.gameObject);
+            Instance = null;
+        }
 
         var existing = FindObjectOfType<RacingVoidWall>(true);
-        if (existing != null)
+        if (existing != null
+            && existing.gameObject.scene.IsValid()
+            && existing.gameObject.scene == SceneManager.GetActiveScene())
         {
             Instance = existing;
+            if (!existing.gameObject.activeSelf)
+                existing.gameObject.SetActive(true);
+            existing.enabled = true;
+            Debug.Log($"[DebugBuilder] RacingVoidWall EnsureExists using scene wall '{existing.name}'");
             return existing;
         }
 
         var go = new GameObject("RacingVoidWall");
-        return go.AddComponent<RacingVoidWall>();
+        var created = go.AddComponent<RacingVoidWall>();
+        created._runtimeCreated = true;
+        Debug.Log(
+            $"[DebugBuilder] RacingVoidWall EnsureExists created in-scene wall " +
+            $"scene={SceneManager.GetActiveScene().name}");
+        return created;
+    }
+
+    private static void DestroyDdolOrphans()
+    {
+        var all = FindObjectsOfType<RacingVoidWall>(true);
+        for (int i = 0; i < all.Length; i++)
+        {
+            var w = all[i];
+            if (w == null)
+                continue;
+            // DDOL scene name is "DontDestroyOnLoad"; also drop walls from unloaded scenes.
+            if (!w.gameObject.scene.IsValid()
+                || w.gameObject.scene.name == "DontDestroyOnLoad")
+            {
+                Debug.Log("[DebugBuilder] RacingVoidWall destroying DDOL/orphan wall (not renderable in gameplay scene)");
+                if (Instance == w)
+                    Instance = null;
+                Destroy(w.gameObject);
+            }
+        }
     }
 
     private void Awake()
     {
         if (Instance != null && Instance != this)
         {
+            // Prefer the wall that lives in the active scene.
+            bool thisInActive = gameObject.scene.IsValid()
+                && gameObject.scene == SceneManager.GetActiveScene();
+            bool otherInActive = Instance.gameObject.scene.IsValid()
+                && Instance.gameObject.scene == SceneManager.GetActiveScene();
+            if (thisInActive && !otherInActive)
+            {
+                Destroy(Instance.gameObject);
+                Instance = this;
+                return;
+            }
+
             Destroy(gameObject);
             return;
         }
@@ -332,13 +407,130 @@ public class RacingVoidWall : MonoBehaviour
         _carRb = car != null
             ? car.GetComponent<Rigidbody>() ?? car.GetComponentInParent<Rigidbody>()
             : null;
+        // Drop stale camera from a previous scene load — ApplyLookFade/EnsureFarClip must use this run's cam.
+        _gameCam = null;
         CacheCarVisual();
         RebuildPath();
         ResetForNewRun();
+        if (!gameObject.activeSelf)
+            gameObject.SetActive(true);
+        enabled = true;
+        if (armAfterMeters <= 0f)
+            _armed = true;
+        _boundForRun = true;
+        // Always rebuild mesh/materials on Bind so later runs match first-boot freshness.
+        RebuildVisualFromScratch();
+        ForceShowNow();
+        Vector3 carPos = _car != null ? _car.position : Vector3.zero;
+        Debug.Log(
+            $"[DebugBuilder] VoidWall.Bind pathPts={_path.Count} totalLen={_totalLength:0.0} " +
+            $"carPos={carPos} car={(_car != null)} gen={(_generator != null ? _generator.name : "null")} " +
+            $"armed={_armed} bound={_boundForRun} scene={gameObject.scene.name}");
+    }
+
+    /// <summary>
+    /// Pose and enable the slime wall now. Used after Bind / Enter InRun so later runs cannot
+    /// stay invisible waiting on LoadingRun visibility gates or a missed LateUpdate.
+    /// </summary>
+    public void ForceShowNow()
+    {
+        if (_generator == null || _car == null)
+        {
+            Debug.LogWarning("[DebugBuilder] VoidWall.ForceShowNow skipped — missing gen/car");
+            return;
+        }
+
+        if (_path.Count < 2)
+            RebuildPath();
+        if (_path.Count < 2)
+        {
+            Debug.LogError(
+                "[DebugBuilder] VoidWall.ForceShowNow FAILED — centerline path empty after RebuildPath");
+            return;
+        }
+
+        EnsureVisual();
+        if (_slimeMat == null)
+        {
+            Debug.LogError("[DebugBuilder] VoidWall.ForceShowNow FAILED — slime material null");
+            return;
+        }
+
+        _boundForRun = true;
+        _dismissedForWin = false;
+        _killed = false;
+        if (armAfterMeters <= 0f)
+            _armed = true;
+        _visualLook = 1f;
+        _cameraFade = 1f;
+        hideWhenFacingForward = false;
+
+        float along = _voidAlong;
+        if (_car != null && TryProjectAlongTrack(_car.position, out float playerAlong))
+        {
+            _maxForwardAlong = Mathf.Max(_maxForwardAlong, playerAlong);
+            along = playerAlong - followOffset;
+            _voidAlong = along;
+        }
+
+        if (!TrySample(along, out Vector3 pos, out Vector3 fwd))
+        {
+            Debug.LogError($"[DebugBuilder] VoidWall.ForceShowNow FAILED — TrySample({along:0.0}) false");
+            return;
+        }
+
+        float width = _generator != null
+            ? Mathf.Max(12f, _generator.RoadWidth * wallWidthMultiplier)
+            : 14f;
+        float height = Mathf.Min(20f, wallHeight);
+        float thickness = Mathf.Max(3f, wallThickness);
+        const float boundsPad = 1.45f;
+        if (_wallBody != null)
+        {
+            _wallBody.localPosition = new Vector3(0f, 0f, -thickness * 0.5f);
+            _wallBody.localScale = new Vector3(width * boundsPad, height * boundsPad, thickness * boundsPad);
+        }
+
+        if (_wallRenderer != null)
+        {
+            _wallRenderer.enabled = true;
+            _wallRenderer.forceRenderingOff = false;
+        }
+        if (_fadeRenderer != null)
+        {
+            _fadeRenderer.enabled = true;
+            _fadeRenderer.forceRenderingOff = false;
+        }
+        if (_slimeMat != null)
+        {
+            _slimeMat.SetFloat(LookAlphaId, 1f);
+            _slimeMat.SetColor(ColorId, wallColor);
+        }
+        // Shader globals — stale/zero values from a prior DDOL instance can discard every pixel.
+        Shader.SetGlobalFloat(VoidCamFadeStartId, Mathf.Max(cameraFadeEnd + 0.25f, cameraFadeStart));
+        Shader.SetGlobalFloat(VoidCamFadeEndId, Mathf.Max(0.2f, cameraFadeEnd));
+        Shader.SetGlobalVector(VoidCarWorldId, Vector4.zero);
+        Shader.SetGlobalFloat(VoidCarFeatherId, 0f);
+
+        Vector3 frontCenter = pos + Vector3.up * (height * 0.35f);
+        _visualPoseInited = false;
+        PlaceSmoothedVisual(frontCenter, Quaternion.LookRotation(fwd, Vector3.up));
+        SetVisualActive(true);
+        EnsureFarClip();
+
+        Vector3 carPos = _car != null ? _car.position : Vector3.zero;
+        Camera cam = _gameCam != null ? _gameCam : Camera.main;
+        float camDist = cam != null ? Vector3.Distance(cam.transform.position, frontCenter) : -1f;
+        Debug.Log(
+            $"[DebugBuilder] VoidWall.ForceShowNow OK along={along:0.0} wall={frontCenter} " +
+            $"car={carPos} camDist={camDist:0.0} renderer={(_wallRenderer != null && _wallRenderer.enabled)} " +
+            $"mat={(_slimeMat != null ? _slimeMat.shader.name : "null")} " +
+            $"scene={gameObject.scene.name} activeInHierarchy={gameObject.activeInHierarchy}");
     }
 
     public void ResetForNewRun()
     {
+        _boundForRun = false;
         _armed = false;
         _killed = false;
         _dismissedForWin = false;
@@ -361,13 +553,15 @@ public class RacingVoidWall : MonoBehaviour
         _crashReleaseLeft = 0f;
         _preCrashAlongSpeed = 0f;
         _animClock = 0f;
-        _visualLook = 0f;
+        _visualLook = 1f;
         _cameraFade = 1f;
+        _nextChaseLogAt = 0f;
         StopPersist(immediate: true);
         SetVisualActive(false);
         ClearVoidTvStatic();
         GooIrisScreenTransition.Instance?.UnlockVoidGooDrive();
         ClearCarSeeThrough();
+        // _boundForRun is set true again by Bind/ForceShowNow after this reset.
     }
 
     public void BeginRunEndSurge()
@@ -386,6 +580,7 @@ public class RacingVoidWall : MonoBehaviour
     /// </summary>
     public void DismissForWin()
     {
+        _boundForRun = false;
         _dismissedForWin = true;
         _armed = false;
         _runEndSurging = false;
@@ -438,23 +633,64 @@ public class RacingVoidWall : MonoBehaviour
         var gm = GameManager_Racing.Instance;
         if (gm == null || !ShouldStayVisible(gm))
         {
-            if (_persistStarted)
-                StopPersist(immediate: false);
-            SetVisualActive(false);
-            ClearVoidTvStatic();
-            RestoreFarClip();
-            return;
+            // Bound for an active run: never drop the mesh because of a transient GM/state race.
+            // That race is why ForceShowNow OK still left later runs with no visible chase wall.
+            if (_boundForRun && !_dismissedForWin && _car != null && _generator != null
+                && gm != null
+                && (gm.ProgressState == GameManager_Racing.GameProgressState.InRun
+                    || gm.ProgressState == GameManager_Racing.GameProgressState.LoadingRun
+                    || gm.IsGameplayLive))
+            {
+                if (Time.unscaledTime >= _nextHideLogAt)
+                {
+                    Debug.LogWarning(
+                        $"[DebugBuilder] VoidWall LateUpdate kept visible despite ShouldStayVisible=false " +
+                        $"state={gm.ProgressState} live={gm.IsGameplayLive} bound={_boundForRun}");
+                    _nextHideLogAt = Time.unscaledTime + 2f;
+                }
+            }
+            else
+            {
+                if (_persistStarted)
+                    StopPersist(immediate: false);
+                SetVisualActive(false);
+                ClearVoidTvStatic();
+                RestoreFarClip();
+                return;
+            }
         }
 
         if (_path.Count < 2)
             RebuildPath();
-        if (_path.Count < 2 || _car == null)
+        if (_car == null)
             return;
+        if (_path.Count < 2)
+        {
+            // Bound in-run: keep last visual through a one-frame empty centerline (garage ClearTrack).
+            if (!(_boundForRun && !_dismissedForWin))
+                SetVisualActive(false);
+            else if (Time.unscaledTime >= _nextHideLogAt)
+            {
+                Debug.LogWarning("[DebugBuilder] VoidWall LateUpdate path empty while bound — keeping visual");
+                _nextHideLogAt = Time.unscaledTime + 1f;
+            }
+            return;
+        }
 
         float dt = _runEndSurging ? Time.unscaledDeltaTime : ScaledOrRealtime(Time.deltaTime);
         float playerAlong = StabilizePlayerAlong(ResolvePlayerAlong(dt), dt);
 
-        if (_killed || !gm.IsGameplayLive)
+        // Later runs can sit InRun with IsGameplayLive briefly/wrongly false (loading-gate
+        // / runStarted race). ForceShowNow still OK'd the mesh while this early-out froze
+        // _voidAlong — wall never followed. Chase whenever we are bound into an active InRun.
+        bool chaseThisRun = !_killed
+            && !gm.RunEnded
+            && _boundForRun
+            && (gm.IsGameplayLive
+                || gm.ProgressState == GameManager_Racing.GameProgressState.InRun
+                || gm.ProgressState == GameManager_Racing.GameProgressState.LoadingRun);
+
+        if (!chaseThisRun)
         {
             CullWorldBehindDeath();
             TickScreenProximity(playerAlong);
@@ -467,6 +703,12 @@ public class RacingVoidWall : MonoBehaviour
             return;
         }
 
+        // Loading gate freezes timeScale; still park/follow with unscaled dt so along advances.
+        if (dt < 1e-5f
+            && gm.ProgressState == GameManager_Racing.GameProgressState.InRun
+            && !gm.RunEnded)
+            dt = Time.unscaledDeltaTime;
+
         if (playerAlong > _maxForwardAlong)
             _maxForwardAlong = playerAlong;
 
@@ -474,6 +716,8 @@ public class RacingVoidWall : MonoBehaviour
             _armed = true;
 
         UpdatePlayerAlongSpeed(playerAlong, dt);
+
+        float voidAlongBefore = _voidAlong;
 
         // RUN X / day card (and any line over it) locks driving. The wall stays parked
         // until that gate lifts — same moment GameManager unlocks the car.
@@ -491,6 +735,16 @@ public class RacingVoidWall : MonoBehaviour
                 float catchUp = Mathf.Max(ResolvePlayerSpeed(), 8f) * dt;
                 _voidAlong = Mathf.Min(desiredRear, _voidAlong + catchUp);
             }
+        }
+
+        if (Time.unscaledTime >= _nextChaseLogAt
+            && gm.ProgressState == GameManager_Racing.GameProgressState.InRun)
+        {
+            Debug.Log(
+                $"[DebugBuilder] VoidWall chase tick playerAlong={playerAlong:0.00} voidAlong={_voidAlong:0.00} " +
+                $"dVoid={(_voidAlong - voidAlongBefore):0.00} dt={dt:0.000} live={gm.IsGameplayLive} " +
+                $"hold={ShouldHoldChaseForRunStart()} armed={_armed} bound={_boundForRun}");
+            _nextChaseLogAt = Time.unscaledTime + 0.5f;
         }
 
         CullWorldBehindDeath();
@@ -533,13 +787,23 @@ public class RacingVoidWall : MonoBehaviour
 
     /// <summary>
     /// Stay up through death settle and results. Hide only after leaving this run
-    /// (skill tree, menu, or a new run load).
+    /// (skill tree, menu). Bound walls stay up through LoadingRun → InRun.
     /// </summary>
     private static bool ShouldStayVisible(GameManager_Racing gm)
     {
         var wall = Instance;
         if (wall != null && wall._dismissedForWin)
             return false;
+
+        if (wall != null && wall._boundForRun && wall._car != null && wall._generator != null)
+        {
+            var st = gm.ProgressState;
+            if (st == GameManager_Racing.GameProgressState.InRun
+                || st == GameManager_Racing.GameProgressState.LoadingRun
+                || st == GameManager_Racing.GameProgressState.RunEnd
+                || gm.IsGameplayLive)
+                return true;
+        }
 
         if (gm.IsGameplayLive)
             return true;
@@ -1064,8 +1328,28 @@ public class RacingVoidWall : MonoBehaviour
     {
         if (!TrySample(_voidAlong, out Vector3 pos, out Vector3 fwd))
         {
-            SetVisualActive(false);
-            return;
+            // Garage ClearTrack can empty the centerline for a frame. Hiding here is why
+            // later runs logged ForceShowNow OK then permanently lost the wall.
+            if (_boundForRun && !_dismissedForWin)
+            {
+                RebuildPath();
+                if (!TrySample(_voidAlong, out pos, out fwd))
+                {
+                    if (Time.unscaledTime >= _nextHideLogAt)
+                    {
+                        Debug.LogWarning(
+                            $"[DebugBuilder] VoidWall UpdateVisual sample miss — keeping last pose " +
+                            $"voidAlong={_voidAlong:0.0} pathPts={_path.Count} bound={_boundForRun}");
+                        _nextHideLogAt = Time.unscaledTime + 1f;
+                    }
+                    return;
+                }
+            }
+            else
+            {
+                SetVisualActive(false);
+                return;
+            }
         }
 
         EnsureVisual();
@@ -1402,9 +1686,17 @@ public class RacingVoidWall : MonoBehaviour
         if (cam != null && _visualRoot != null)
         {
             float dist = Vector3.Distance(cam.transform.position, _visualRoot.position);
+            // Only near-plane soft fade — never fade the wall out at chase distance (~followOffset).
             float fadeEnd = Mathf.Max(0.2f, cameraFadeEnd);
-            float fadeStart = Mathf.Max(fadeEnd + 0.25f, cameraFadeStart);
-            camFadeTarget = Mathf.SmoothStep(fadeEnd, fadeStart, dist);
+            float fadeStart = Mathf.Min(
+                Mathf.Max(fadeEnd + 0.25f, cameraFadeStart),
+                Mathf.Max(fadeEnd + 0.5f, followOffset * 0.35f));
+            // dist is meters, not a 0–1 t — SmoothStep(fadeEnd, fadeStart, dist) was wrong
+            // (Unity clamps t to 0–1, so any dist≥1 snapped to fadeStart).
+            camFadeTarget = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(fadeEnd, fadeStart, dist));
+            // Floor so a bound chase wall cannot be fully look-faded while armed.
+            if (_boundForRun && _armed && !_killed)
+                camFadeTarget = Mathf.Max(camFadeTarget, 0.55f);
         }
         _cameraFade = Mathf.MoveTowards(_cameraFade, camFadeTarget, dt * Mathf.Max(0.2f, cameraFadeSpeed));
 
@@ -1573,19 +1865,49 @@ public class RacingVoidWall : MonoBehaviour
         _persistStarted = false;
     }
 
-    private void EnsureVisual()
+    private void RebuildVisualFromScratch()
     {
         if (_visualRoot != null)
+        {
+            Destroy(_visualRoot.gameObject);
+            _visualRoot = null;
+        }
+        _wallBody = null;
+        _fadeBody = null;
+        _wallRenderer = null;
+        _fadeRenderer = null;
+        _voidParticlesRoot = null;
+        _voidParticles = null;
+        _voidParticleRenderer = null;
+        if (_slimeMat != null) { Destroy(_slimeMat); _slimeMat = null; }
+        if (_fadeMat != null) { Destroy(_fadeMat); _fadeMat = null; }
+        BuildVisualHierarchy();
+    }
+
+    private void EnsureVisual()
+    {
+        if (_visualRoot != null && _slimeMat != null && _wallBody != null && _wallRenderer != null)
             return;
+        BuildVisualHierarchy();
+    }
 
-        var root = new GameObject("VoidWallVisual");
-        root.transform.SetParent(transform, false);
-        _visualRoot = root.transform;
+    private void BuildVisualHierarchy()
+    {
+        if (_visualRoot == null)
+        {
+            var root = new GameObject("VoidWallVisual");
+            root.transform.SetParent(transform, false);
+            _visualRoot = root.transform;
+        }
 
-        _slimeMat = CreateSlimeMaterial();
-        _wallBody = CreateGooVolume();
-        _fadeMat = CreateFadeMaterial();
-        _fadeBody = CreateFadeVolume();
+        if (_slimeMat == null)
+            _slimeMat = CreateSlimeMaterial();
+        if (_wallBody == null)
+            _wallBody = CreateGooVolume();
+        if (_fadeMat == null)
+            _fadeMat = CreateFadeMaterial();
+        if (_fadeBody == null)
+            _fadeBody = CreateFadeVolume();
         AttachVoidParticles();
     }
 
@@ -1940,16 +2262,21 @@ public class RacingVoidWall : MonoBehaviour
         if (dist < 0f)
             return TrySampleBehindStart(dist, out position, out forward);
 
+        // Prefer the wall's Bind-time centerline. TrackDistanceMeter can briefly hold an
+        // empty/stale path across garage ClearTrack → rebuild, which made TrySample fail
+        // and UpdateVisual hide the wall on later (preloaded) runs.
+        if (_path.Count >= 2 && _totalLength > 1e-4f)
+        {
+            TrackPathSampling.SampleAlongPath(_path, _cumLengths, _totalLength, dist, out position, out forward);
+            return true;
+        }
+
         if (_meter != null && _meter.TrySample(dist, out position, out forward))
             return true;
 
         position = Vector3.zero;
         forward = Vector3.forward;
-        if (_path.Count < 2 || _totalLength <= 1e-4f)
-            return false;
-
-        TrackPathSampling.SampleAlongPath(_path, _cumLengths, _totalLength, dist, out position, out forward);
-        return true;
+        return false;
     }
 
     private bool TrySampleBehindStart(float dist, out Vector3 position, out Vector3 forward)

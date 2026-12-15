@@ -18,6 +18,30 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
 
     /// <summary>Set before LoadScene; opened after the new scene boots to skill tree.</summary>
     public static bool PendingOpenAfterSceneLoad { get; set; }
+
+    /// <summary>
+    /// Fired when a post-LoadScene pending iris open finishes (PendingOpen cleared).
+    /// GameManager uses this to start the same garage GenerateTrackCo as first boot —
+    /// independent of which coroutine owned the open (GM or failsafe).
+    /// </summary>
+    public static event Action PendingSceneOpenCompleted;
+
+    private static void ClearPendingOpenAfterSceneLoad(string reason)
+    {
+        if (!PendingOpenAfterSceneLoad)
+            return;
+
+        PendingOpenAfterSceneLoad = false;
+        Debug.Log($"[DebugBuilder] Iris PendingOpen cleared ({reason}) — firing PendingSceneOpenCompleted");
+        try
+        {
+            PendingSceneOpenCompleted?.Invoke();
+        }
+        catch (Exception e)
+        {
+            Debug.LogException(e);
+        }
+    }
         
     /// <summary>Default iris canvas while covering the screen.</summary>
     public const int DefaultSort = 32000;
@@ -124,6 +148,8 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
     public float ControlsHoldHole => controlsHoldHole;
     /// <summary>True when the iris canvas/image are enabled (covering or mid-transition).</summary>
     public bool IsVisuallyActive => IsVisible();
+    /// <summary>True while void-death opaque black plate is up (blocks goo open if not cleared).</summary>
+    public bool IsSolidCoverActive => _solidCoverActive;
 
     private bool _voidCreepDriving;
     private float _voidEntryBlend;
@@ -462,6 +488,8 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
     /// sealed-but-hidden (or stuck sealed with no animation), reset so <see cref="CoClose"/>
     /// always plays a full edge→center goo close. Preserves an in-progress visible close
     /// (e.g. first-run controls held at ~50%).
+    /// Never clears the screen: a black plate stays under the open hole so the 3D world
+    /// cannot flash between results continue and the sealed close.
     /// </summary>
     public void EnsureReadyToCloseOverScreen()
     {
@@ -480,9 +508,13 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
         _sealed = false;
         _holdAnim = false;
         _currentHole = Mathf.Clamp(closeStartHole, 0.85f, 1.35f);
-        SetVisible(false);
+        // Keep continuous black: void-results leave a solid plate under the UI. Do not
+        // SetVisible(false) / drop that plate before goo is drawing — that flashed the world.
+        if (!IsSolidCoverActive)
+            ShowSolidCoverUnderUi();
         if (_mat != null)
             SetHole(_currentHole);
+        SetVisible(true);
         ResetRumble();
     }
 
@@ -572,29 +604,43 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
 
     private IEnumerator CoOpenAfterSceneLoadFailsafe()
     {
-        // Give GameManager.Start a moment to own the open; only self-heal if still stuck.
-        yield return null;
-        yield return null;
-        yield return null;
+        // GameManager.CoOpenIrisAfterSceneLoadIfPending owns the goo open so the slime
+        // reveal is one clean animation. Only open here if GM never did (stuck black).
+        float giveUpAt = Time.unscaledTime + 1.25f;
+        while (Time.unscaledTime < giveUpAt)
+        {
+            if (!PendingOpenAfterSceneLoad && !IsBlockingScreen() && !IsSealed && !IsSolidCoverActive)
+            {
+                _sceneOpenCr = null;
+                yield break;
+            }
+            yield return null;
+        }
 
-        if (!PendingOpenAfterSceneLoad && !IsBlockingScreen() && !IsSealed)
+        if (!PendingOpenAfterSceneLoad && !IsBlockingScreen() && !IsSealed && !IsSolidCoverActive)
         {
             _sceneOpenCr = null;
             yield break;
         }
 
-        if (PendingOpenAfterSceneLoad || IsBlockingScreen() || IsSealed)
-            yield return CoOpenRevealingDialogue();
-
+        Debug.LogWarning("[DebugBuilder] Iris failsafe open — GM did not clear pending in time");
+        UnlockVoidGooDrive();
+        HideSolidCover();
+        yield return CoOpenRevealingDialogue();
         _sceneOpenCr = null;
     }
 
     /// <summary>
     /// Seal the iris above the dialogue canvas so garage lines paint under goo.
     /// Used by every results→skill-tree return (Trial 1, Taskmaster, Max Fuel, Init).
+    /// Clears void-death solid black + lock so CoOpen can actually animate.
     /// </summary>
     public void CoverDialogueForReveal()
     {
+        // Void consume leaves solidCover + voidGooLocked; without this, CoOpen early-outs
+        // as "already clear" while the screen stays pure black.
+        UnlockVoidGooDrive();
+        HideSolidCover();
         SnapSealed(restoreDefaultSort: false);
         SetSortOrder(SortOverDialogue);
         DialogueUI.RefreshHostSortForIris();
@@ -650,11 +696,23 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
     /// <summary>Open the hole onto whatever is under the sealed goo (skill tree + dialogue), then restore default sort.</summary>
     public IEnumerator CoOpenRevealingDialogue()
     {
+        // Always start from a visible sealed slime so the open reads as a goo iris, not a hard cut.
+        UnlockVoidGooDrive();
+        HideSolidCover();
+        SnapSealed(restoreDefaultSort: false);
         SetSortOrder(SortOverDialogue);
         DialogueUI.RefreshHostSortForIris();
+        yield return null;
         yield return CoOpen(restoreDefaultSort: false);
-        if (IsBlockingScreen() || IsSealed)
-            SnapOpenHidden();
+        // Never SnapOpenHidden here — that was the abrupt cut when an open was interrupted.
+        if (IsSealed || IsVisuallyActive || IsSolidCoverActive)
+        {
+            _sealed = false;
+            _busy = false;
+            HideSolidCover();
+            SetVisible(false);
+            ClearPendingOpenAfterSceneLoad("CoOpenRevealingDialogue soft clear");
+        }
         RestoreDefaultSortOrder();
         DialogueUI.RefreshHostSortForIris();
     }
@@ -1135,10 +1193,25 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
             yield break;
         }
 
-        // Already open/hidden — nothing to do.
-        if (!_sealed && !IsVisible())
+        // Void-death solid plate: treat as sealed so we always play the goo open instead of
+        // early-outing while the screen stays black.
+        if (_solidCoverActive || PendingOpenAfterSceneLoad)
         {
-            PendingOpenAfterSceneLoad = false;
+            UnlockVoidGooDrive();
+            HideSolidCover();
+            if (!IsVisible() || !_sealed)
+            {
+                PrepareForTransition();
+                SetHole(-0.04f);
+                _sealed = true;
+                SetVisible(true);
+            }
+        }
+
+        // Already open/hidden — nothing to do (unless a pending scene open still needs reveal).
+        if (!_sealed && !IsVisible() && !PendingOpenAfterSceneLoad)
+        {
+            ClearPendingOpenAfterSceneLoad("CoOpen already clear");
             StopGooPersist();
             yield break;
         }
@@ -1149,9 +1222,9 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
             yield return null;
         _busy = false;
 
-        if (!_sealed && !IsVisible())
+        if (!_sealed && !IsVisible() && !PendingOpenAfterSceneLoad)
         {
-            PendingOpenAfterSceneLoad = false;
+            ClearPendingOpenAfterSceneLoad("CoOpen already clear after busy wait");
             StopGooPersist();
             yield break;
         }
@@ -1168,6 +1241,7 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
             SetSortOrder(SortOverDialogue);
         else
             RestoreDefaultSortOrder();
+        UnlockVoidGooDrive();
         HideSolidCover();
         SetVisible(true);
         SetHole(0f);
@@ -1203,7 +1277,7 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
         _sealed = false;
         _holdAnim = false;
         SetVisible(false);
-        PendingOpenAfterSceneLoad = false;
+        ClearPendingOpenAfterSceneLoad("CoOpen animation finished");
         _busy = false;
         DialogueUI.RefreshHostSortForIris();
     }
@@ -1261,6 +1335,7 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
     public void SnapSealed(bool restoreDefaultSort = true)
     {
         StopActiveTracked();
+        UnlockVoidGooDrive();
         PrepareForTransition();
         SetHole(-0.04f);
         _sealed = true;
@@ -1303,7 +1378,7 @@ public sealed class GooIrisScreenTransition : MonoBehaviour
         _voidCreepDriving = false;
         UnlockVoidGooDrive();
         SetVisible(false);
-        PendingOpenAfterSceneLoad = false;
+        ClearPendingOpenAfterSceneLoad("SnapOpenHidden");
     }
 
     /// <summary>Fire-and-forget close+hold on this component.</summary>

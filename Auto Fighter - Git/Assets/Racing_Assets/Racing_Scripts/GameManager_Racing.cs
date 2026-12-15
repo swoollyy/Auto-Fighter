@@ -257,6 +257,12 @@ public class GameManager_Racing : MonoBehaviour
     private float _spawnFrameStart;
     private bool _haveAuthoredSkillTreeBg;
     private Color _authoredSkillTreeBg;
+    /// <summary>Play is waiting on the in-flight garage build — never abort that job.</summary>
+    private bool _preloadFullPower;
+    private int _preloadSavedBurst = 5;
+    private bool _preloadBurstOverrideActive;
+    private Coroutine _garageBuildWatchdogCr;
+    private Coroutine _deferredGarageBuildCr;
     [Header("Post-Loading Iris")]
     [SerializeField, Min(0.05f), Tooltip("Goo iris open duration after loading (unscaled). Slower than the default close so DAY/static can read through the reveal.")]
     private float postLoadingIrisOpenSeconds = 1.15f;
@@ -321,10 +327,23 @@ public class GameManager_Racing : MonoBehaviour
         QualitySettings.vSyncCount = 0;
         Application.targetFrameRate = -1;
 
+        // Scene reload can Awake the NEW GameManager before the OLD one is destroyed.
+        // The old "if Instance != null destroy me" killed the fresh GM, left the dying
+        // RunEnd instance subscribed to iris events, and blocked garage GenerateTrackCo.
         if (Instance != null && Instance != this)
         {
-            Destroy(gameObject);
-            return;
+            bool otherStillValid = Instance != null; // Unity fake-null if destroyed
+            if (otherStillValid
+                && Instance.gameObject.scene == gameObject.scene
+                && Instance.gameObject.scene.IsValid())
+            {
+                Destroy(gameObject);
+                return;
+            }
+
+            Debug.Log(
+                "[DebugBuilder] Awake: replacing stale GameManager Instance from previous scene " +
+                "(reload ordering). This GM will own garage track build.");
         }
 
         ConfigureURPRenderers();
@@ -420,6 +439,15 @@ public class GameManager_Racing : MonoBehaviour
         // recover on the next frame.
         StartCoroutine(CoEnsureSkillTreeVisibleIfNoDialogue());
         StartCoroutine(CoOpenIrisAfterSceneLoadIfPending());
+        // ONE reliable path for first boot AND post-void reloads: wait until the garage is
+        // actually visible, then run the same full-speed GenerateTrackCo first boot always had.
+        if (_garageBuildWatchdogCr != null)
+            StopCoroutine(_garageBuildWatchdogCr);
+        _garageBuildWatchdogCr = StartCoroutine(CoEnsureGarageTrackBuildWhenVisible());
+        Debug.Log(
+            $"[DebugBuilder] GameManager.Start pendingIris={pendingIrisOpen} " +
+            $"dialoguePlaying={DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying} " +
+            $"state={_progressState} ensureLoop=on");
     }
 
     private IEnumerator CoApplyDebugStartTrialIfNeeded()
@@ -446,14 +474,23 @@ public class GameManager_Racing : MonoBehaviour
     private IEnumerator CoOpenIrisAfterSceneLoadIfPending()
     {
         var iris = GooIrisScreenTransition.EnsureExists();
-        if (!GooIrisScreenTransition.PendingOpenAfterSceneLoad && !iris.IsSealed && !iris.IsBlockingScreen())
-            yield break;
 
-        // One garage reveal: cover dialogue, paint skill tree + CheckTriggers under goo, open onto it.
-        // A name-entry load already has the init line playing under the sealed iris. Do not
-        // pull the skill tree back up over that box before the goo opens.
-        iris.CoverDialogueForReveal();
+        // First boot / already-open: do not touch iris. Still start garage build (init dialogue).
+        if (!GooIrisScreenTransition.PendingOpenAfterSceneLoad
+            && !iris.IsSealed
+            && !iris.IsBlockingScreen()
+            && !iris.IsSolidCoverActive)
+        {
+            Debug.Log("[DebugBuilder] No pending post-load iris — garage build only (iris untouched)");
+            EnsureGarageStateForTrackBuild();
+            BeginGarageTrackBuildNow("no pending iris");
+            yield break;
+        }
+
+        // Paint skill tree under sealed goo, then let iris OnSceneLoaded open (~3 frames).
+        // Do NOT CoCloseFully before load (RestartRun) and do NOT reseal after open starts.
         uiManager?.HideLoading();
+        uiManager?.HideRunComplete();
         bool dialogueAlreadyUp = DialogueManager.Instance != null && DialogueManager.Instance.IsPlaying;
         if (!dialogueAlreadyUp)
         {
@@ -461,16 +498,180 @@ public class GameManager_Racing : MonoBehaviour
                 skillTreeRoot.SetActive(true);
             uiManager?.SetGameCanvasVisible(true);
             uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
+            EnsureGarageStateForTrackBuild();
+        }
 
+        // One owned goo open: sealed slime → hole opens onto skill tree (not a hard cut).
+        // RestartRun skipped the redundant pre-load CoCloseFully so we are not sitting on
+        // black for an extra second — this CoOpen IS the transition.
+        iris.CoverDialogueForReveal();
+        yield return null;
+        Debug.Log("[DebugBuilder] GM playing post-load goo CoOpen (the skill-tree reveal)");
+        yield return iris.CoOpenRevealingDialogue();
+
+        // Narrative + garage gen only after reveal (ClearTrack must not hitch the open).
+        if (!dialogueAlreadyUp)
+        {
             TryRaiseFirstSkillTreeEntryNarrativeFlag();
             HelpPatronProgress.PrepareForTriggerCheck();
             NarrativeDirector.NotifyReturnedToSkillTree();
         }
 
+        EnsureGarageStateForTrackBuild();
+        uiManager?.HideRunComplete();
+        RequestGarageTrackBuildAfterIrisClear("post-reload iris open");
+    }
+
+    private void EnsureGarageStateForTrackBuild()
+    {
+        if (_progressState == GameProgressState.SkillTree
+            || _progressState == GameProgressState.Dialogue
+            || _progressState == GameProgressState.InitIntro
+            || _progressState == GameProgressState.LoadingRun)
+            return;
+
+        SetProgressState(GameProgressState.SkillTree);
+        _flowState = RunFlowState.SkillTree;
+        AutoFighter.Core.CoreVirtualCursor.ClearGameplayForceHide();
+        if (skillTreeRoot != null)
+            skillTreeRoot.SetActive(true);
+        uiManager?.SetGameCanvasVisible(true);
+        uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
+    }
+
+    /// <summary>
+    /// True while results→skill-tree goo is still owning the screen.
+    /// Includes <see cref="GooIrisScreenTransition.PendingOpenAfterSceneLoad"/> so we wait for the
+    /// real CoOpen to finish — never SnapOpenHidden to "unstick" (that removed iris transitions).
+    /// </summary>
+    private static bool IsIrisCoveringGarage()
+    {
+        if (GooIrisScreenTransition.PendingOpenAfterSceneLoad)
+            return true;
+
+        var iris = GooIrisScreenTransition.Instance;
+        if (iris == null)
+            return false;
+
+        return iris.IsSolidCoverActive
+            || iris.IsBlockingScreen()
+            || iris.IsFullyCovering
+            || iris.IsBusy
+            || (iris.IsSealed && iris.IsVisuallyActive);
+    }
+
+    /// <summary>
+    /// Called from DDOL iris when post-reload PendingOpen is cleared (open finished).
+    /// First boot never sets PendingOpen (starts from Start). Later runs start here.
+    /// IMPORTANT: do not ignore RunEnd — PendingOpen clear IS the results→skill-tree handoff;
+    /// ignoring it was why generation never restarted (see DebugBuilder Ignore during RunEnd).
+    /// </summary>
+    private void HandlePendingSceneIrisOpened()
+    {
+        Debug.Log(
+            $"[DebugBuilder] HandlePendingSceneIrisOpened state={_progressState} " +
+            $"section={uiManager?.CurrentSection} instanceOk={Instance == this}");
+
+        // Only skip if a real run/load already owns the machine.
+        if (_progressState == GameProgressState.LoadingRun ||
+            _progressState == GameProgressState.InRun)
+        {
+            Debug.Log($"[DebugBuilder] Ignore iris-open build kick during {_progressState}");
+            return;
+        }
+
+        // Quick results→skill-tree iris first; GenerateTrackCo only after goo is gone.
+        EnsureGarageStateForTrackBuild();
+        uiManager?.HideRunComplete();
+        RequestGarageTrackBuildAfterIrisClear("iris PendingSceneOpenCompleted");
+    }
+
+    /// <summary>
+    /// Starts garage GenerateTrackCo only after the goo iris is fully clear so the
+    /// results↔skill-tree transition stays fast (no ClearTrack hitch mid-open).
+    /// </summary>
+    private void RequestGarageTrackBuildAfterIrisClear(string reason)
+    {
+        // Already waiting / about to build — don't reset the settle frames.
+        if (_deferredGarageBuildCr != null)
+        {
+            Debug.Log($"[DebugBuilder] Deferred garage build already pending — ignore ({reason})");
+            return;
+        }
+        _deferredGarageBuildCr = StartCoroutine(CoGarageBuildAfterIrisClear(reason));
+    }
+
+    private IEnumerator CoGarageBuildAfterIrisClear(string reason)
+    {
+        Debug.Log($"[DebugBuilder] Waiting for iris fully gone before garage build ({reason})");
+
+        // Never start ClearTrack under black. Prefer waiting for a real open over a timeout gen.
+        float timeoutAt = Time.unscaledTime + 8f;
+        while (Time.unscaledTime < timeoutAt)
+        {
+            if (!IsIrisCoveringGarage())
+            {
+                var iris = GooIrisScreenTransition.Instance;
+                bool visualGone = iris == null
+                    || (!iris.IsVisuallyActive
+                        && !iris.IsBlockingScreen()
+                        && !iris.IsSealed
+                        && !iris.IsBusy
+                        && !iris.IsSolidCoverActive);
+                if (visualGone)
+                    break;
+            }
+            yield return null;
+        }
+
+        if (IsIrisCoveringGarage())
+        {
+            Debug.LogWarning(
+                $"[DebugBuilder] Iris still covering after wait — forcing open before garage build ({reason})");
+            var iris = GooIrisScreenTransition.EnsureExists();
+            yield return iris.CoOpenRevealingDialogue();
+        }
+
+        // Extra frames so the last open frame presents before ClearTrack spikes CPU.
+        yield return null;
         yield return null;
         yield return null;
 
-        yield return iris.CoOpenRevealingDialogue();
+        if (_progressState == GameProgressState.LoadingRun ||
+            _progressState == GameProgressState.InRun)
+        {
+            Debug.Log($"[DebugBuilder] Skip deferred garage build — state={_progressState}");
+            _deferredGarageBuildCr = null;
+            yield break;
+        }
+
+        EnsureGarageStateForTrackBuild();
+        uiManager?.HideRunComplete();
+        AutoFighter.Core.CoreVirtualCursor.ClearGameplayForceHide();
+        Debug.Log($"[DebugBuilder] Iris clear — starting garage GenerateTrackCo ({reason})");
+        BeginGarageTrackBuildNow($"after-iris-clear:{reason}");
+        _deferredGarageBuildCr = null;
+    }
+
+    /// <summary>
+    /// Keep the authored translucent skill-tree panel so world gen stays visible behind it.
+    /// </summary>
+    private void EnsureSkillTreeBackgroundSeeThrough()
+    {
+        if (skillTreeRoot == null)
+            return;
+
+        Image skillTreeBg = skillTreeRoot.GetComponent<Image>();
+        if (skillTreeBg == null)
+            return;
+
+        if (!_haveAuthoredSkillTreeBg)
+        {
+            _authoredSkillTreeBg = skillTreeBg.color;
+            _haveAuthoredSkillTreeBg = true;
+        }
+
+        skillTreeBg.color = _authoredSkillTreeBg;
     }
 
     private System.Collections.IEnumerator CoEnsureSkillTreeVisibleIfNoDialogue()
@@ -506,9 +707,21 @@ public class GameManager_Racing : MonoBehaviour
 
     void OnDestroy()
     {
+        if (Instance == this)
+            Instance = null;
+
+        GooIrisScreenTransition.PendingSceneOpenCompleted -= HandlePendingSceneIrisOpened;
+
         UnwireNarrativeEvents();
         if (trackGenerator != null)
             trackGenerator.OnTrackGeneratedSuccessfully -= OnTrackGeneratedDeferSpawn;
+
+        StopGarageTrackBuild(clearReady: true);
+        if (_garageBuildWatchdogCr != null)
+        {
+            StopCoroutine(_garageBuildWatchdogCr);
+            _garageBuildWatchdogCr = null;
+        }
 
         if (_afterTrackGenCr != null)
         {
@@ -521,8 +734,16 @@ public class GameManager_Racing : MonoBehaviour
         RestoreInGameUnityAudioImmediate();
     }
 
+    private void OnEnable()
+    {
+        GooIrisScreenTransition.PendingSceneOpenCompleted -= HandlePendingSceneIrisOpened;
+        GooIrisScreenTransition.PendingSceneOpenCompleted += HandlePendingSceneIrisOpened;
+    }
+
     private void OnDisable()
     {
+        GooIrisScreenTransition.PendingSceneOpenCompleted -= HandlePendingSceneIrisOpened;
+
         ExitLoadingGameplayGate();
         RestoreInGameUnityAudioImmediate();
 
@@ -606,8 +827,8 @@ public class GameManager_Racing : MonoBehaviour
                     if (_finalizeRunCR != null) StopCoroutine(_finalizeRunCR);
                     _finalizeRunCR = null;
                     _finalizePending = false;
-                    // Full scene reload — same as before: leaves the run world and boots the
-                    // normal skill-tree screen (not an overlay on top of the live track).
+                    // Full scene reload + goo iris (void and finish-portal). Do not skip this —
+                    // in-scene shortcuts break the consumed-void → iris → skill-tree loop.
                     TryPlayDepositSoundOnReset();
                     RestartRun();
                     return;
@@ -795,15 +1016,30 @@ public class GameManager_Racing : MonoBehaviour
             StopCoroutine(_afterTrackGenCr);
             _afterTrackGenCr = null;
         }
+        if (_deferredGarageBuildCr != null)
+        {
+            StopCoroutine(_deferredGarageBuildCr);
+            _deferredGarageBuildCr = null;
+        }
         runStarted = true;
         EnterLoadingGameplayGate();
+        // Drop skill-tree UI/input as soon as Play starts — don't wait for post-load iris.
+        uiManager?.UnlockSection();
+        if (skillTreeRoot != null)
+            skillTreeRoot.SetActive(false);
+        RacingInputReader.Instance?.SetSkillTreeMapEnabled(false);
+        AutoFighter.Core.CoreVirtualCursor.ForceHideForGameplay();
         EnsureFinishPortalDirector();
         EndFinishPortalPresentation();
         FindObjectOfType<ForcefieldPostFXController>(true)?.ResetAllEffectsImmediate();
         (runStartIntro != null ? runStartIntro : FindObjectOfType<RunStartIntroUI>(true))?.PrepareForNewRun();
-        if (voidWall == null)
-            voidWall = FindObjectOfType<RacingVoidWall>(true);
-        voidWall?.ResetForNewRun();
+        // Reset an existing wall from the previous race; do not spawn a new one during
+        // loading/garage — Bind at car spawn owns creation for this run.
+        if (voidWall != null || RacingVoidWall.Instance != null)
+        {
+            voidWall = voidWall != null ? voidWall : RacingVoidWall.Instance;
+            voidWall?.ResetForNewRun();
+        }
 
         if (revealLoadingUi || !_deferLoadingUiReveal)
         {
@@ -880,21 +1116,33 @@ public class GameManager_Racing : MonoBehaviour
 
     private IEnumerator CoRestartRunWithIris()
     {
-        Debug.Log("[GameManager_Racing] Restarting run (iris close → reload)...");
+        Debug.Log("[DebugBuilder] RestartRun → scene reload (garage build after iris open)");
+        // Stop ensure on THIS (dying) GM so it doesn't spam WAIT under RunEnd.
+        if (_garageBuildWatchdogCr != null)
+        {
+            StopCoroutine(_garageBuildWatchdogCr);
+            _garageBuildWatchdogCr = null;
+        }
+        StopGarageTrackBuild(clearReady: true);
+
         var iris = GooIrisScreenTransition.EnsureExists();
-        // Run on the DDOL iris so close state can't be abandoned mid-busy when this GM dies.
+        // Always play goo CLOSE over the results screen, then load, then OPEN onto skill tree.
+        // Never HideSolidCover / SetVisible(false) before the close — that cleared the void
+        // results black plate for a frame and flashed the world behind the results UI.
+        iris.UnlockVoidGooDrive();
+        iris.EnsureReadyToCloseOverScreen();
         yield return iris.StartCoroutine(iris.CoCloseFully());
         GooIrisScreenTransition.PendingOpenAfterSceneLoad = true;
+        // Stay sealed black through LoadScene until CoOpenRevealingDialogue on the skill tree.
         iris.CoverDialogueForReveal();
 
-        // Do NOT reset Vintage TV here — results are still on screen. Scene reload +
-        // VintageTVController.Awake restores defaults once the skill tree is up.
         TimeScaleHub.ForceClearAll();
         TimeScaleHub.ForceClearAllPauses();
         Time.timeScale = 1f;
         Scene current = SceneManager.GetActiveScene();
         SceneManager.LoadScene(current.buildIndex);
         _restartIrisCr = null;
+        yield break;
     }
 
     /// <summary>
@@ -995,8 +1243,9 @@ public class GameManager_Racing : MonoBehaviour
             _finalizeRunCR = null;
         }
 
-        if (voidWall == null)
-            voidWall = FindObjectOfType<RacingVoidWall>(true);
+        voidWall = RacingVoidWall.Instance != null
+            ? RacingVoidWall.Instance
+            : RacingVoidWall.EnsureExists();
         voidWall?.DismissForWin();
         return true;
     }
@@ -1012,8 +1261,9 @@ public class GameManager_Racing : MonoBehaviour
         _finishPortalSequenceActive = false;
         _endedViaFinishPortal = true;
 
-        if (voidWall == null)
-            voidWall = FindObjectOfType<RacingVoidWall>(true);
+        voidWall = RacingVoidWall.Instance != null
+            ? RacingVoidWall.Instance
+            : RacingVoidWall.EnsureExists();
         voidWall?.DismissForWin();
 
         // Results UI owns the canvas again (stats panel).
@@ -1152,140 +1402,334 @@ public class GameManager_Racing : MonoBehaviour
 
 
     /// <summary>
-    /// Start (or keep) building the next road under a sealed void-death screen or on the skill tree.
-    /// Not used while the results camera can still see the road just driven (finish-portal win).
+    /// Same full-speed GenerateTrackCo the first boot runs during init dialogue.
+    /// <paramref name="reason"/> is for Console diagnosis only.
     /// </summary>
-    private void RequestNextRunPreload()
+    private void RequestNextRunPreload() => BeginGarageTrackBuildNow("RequestNextRunPreload");
+
+    /// <summary>
+    /// Starts the garage track build now (caller already waited for a visible garage if needed).
+    /// </summary>
+    private void BeginGarageTrackBuildNow(string reason)
     {
-        if (_loadingGameplayGateActive || beginRunRoutine != null || _beginRunIrisCr != null)
+        Debug.Log(
+            $"[DebugBuilder] BeginGarageTrackBuildNow request reason={reason} " +
+            $"state={_progressState} irisCovering={IsIrisCoveringGarage()} " +
+            $"pendingIris={GooIrisScreenTransition.PendingOpenAfterSceneLoad} " +
+            $"preloadActive={_preloadActive} ready={_preloadedTrackReady} " +
+            $"loadingGate={_loadingGameplayGateActive} beginIris={_beginRunIrisCr != null}");
+
+        if (_beginRunIrisCr != null && !_preloadActive)
+        {
+            Debug.Log($"[DebugBuilder] SKIP begin-run iris in progress ({reason})");
             return;
-        // In-run racing and the load gate must not rebuild. RunEnd (void-black) and SkillTree may.
-        if (_progressState == GameProgressState.InRun || _progressState == GameProgressState.LoadingRun)
+        }
+        if (_loadingGameplayGateActive && !_preloadActive && !_preloadFullPower)
+        {
+            Debug.Log($"[DebugBuilder] SKIP loading gate active ({reason})");
             return;
+        }
+
+        // Garage must own flow — force it if iris/dialogue left us on a weird enum.
+        if (!IsGarageTrackBuildState(_progressState) && !_preloadFullPower)
+        {
+            if (_progressState == GameProgressState.RunEnd ||
+                _progressState == GameProgressState.InRun ||
+                _progressState == GameProgressState.Paused)
+            {
+                Debug.Log($"[DebugBuilder] SKIP bad state {_progressState} ({reason})");
+                return;
+            }
+
+            SetProgressState(GameProgressState.SkillTree);
+            _flowState = RunFlowState.SkillTree;
+            Debug.Log($"[DebugBuilder] Forced state → SkillTree ({reason})");
+        }
 
         if (trackGenerator == null)
             trackGenerator = FindGeneratorAnyState();
         if (trackGenerator == null)
+        {
+            Debug.LogError($"[DebugBuilder] SKIP no ProceduralTrackGenerator ({reason})");
             return;
+        }
 
         int trial = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
         if (_preloadedTrackReady && _preloadedTrialIndex == trial && trackGenerator.LastGenerateSucceeded)
+        {
+            Debug.Log($"[DebugBuilder] SKIP already ready trial={trial} ({reason})");
             return;
-        if (_preloadActive && _preloadedTrialIndex == trial)
+        }
+
+        if (_preloadActive && _preloadCr != null && _preloadedTrialIndex == trial)
+        {
+            Debug.Log($"[DebugBuilder] SKIP already building trial={trial} ({reason})");
             return;
+        }
 
-        if (_preloadCr != null)
-            StopCoroutine(_preloadCr);
-
+        StopGarageTrackBuild(clearReady: false);
         _preloadedTrackReady = false;
         _preloadedGrassReady = false;
-        _preloadCr = StartCoroutine(CoPreloadNextRun(trial));
+        _preloadFullPower = false;
+        EnsureSkillTreeBackgroundSeeThrough();
+        _preloadCr = StartCoroutine(CoGarageTrackBuild(trial));
+        Debug.Log(
+            $"[DebugBuilder] STARTED garage GenerateTrackCo reason={reason} trial={trial} " +
+            $"state={_progressState} burst>={Mathf.Max(trackGenerator.GenerationBurstSize, 12)} " +
+            $"gen={trackGenerator.name}");
+    }
+
+    private static bool IsGarageTrackBuildState(GameProgressState state)
+    {
+        // First-boot init + garage + Play finishing the same job. Not RunEnd (void results).
+        return state == GameProgressState.SkillTree
+            || state == GameProgressState.Dialogue
+            || state == GameProgressState.LoadingRun
+            || state == GameProgressState.InitIntro;
+    }
+
+    private void StopGarageTrackBuild(bool clearReady)
+    {
+        if (_preloadCr != null)
+        {
+            StopCoroutine(_preloadCr);
+            _preloadCr = null;
+        }
+        if (_deferredGarageBuildCr != null)
+        {
+            StopCoroutine(_deferredGarageBuildCr);
+            _deferredGarageBuildCr = null;
+        }
+
+        // Unity StopCoroutine does not run finally — always clear flags here.
+        if (_preloadBurstOverrideActive && trackGenerator != null)
+            trackGenerator.GenerationBurstSize = _preloadSavedBurst;
+        _preloadBurstOverrideActive = false;
+
+        _preloadActive = false;
+        _preloadFullPower = false;
+        _suppressRunSpawnFromTrackEvent = false;
+        if (clearReady)
+        {
+            _preloadedTrackReady = false;
+            _preloadedGrassReady = false;
+        }
     }
 
     /// <summary>
-    /// Builds the next road, hills, and grass mask one attempt / slice per frame.
-    /// Starts under sealed void goo when possible, then finishes on the skill tree.
+    /// First boot: iris is already clear → starts immediately during init dialogue (what you see).
+    /// Later runs: waits out void → goo iris → scene reload, then starts that same build.
+    /// Keeps retrying while the garage is up so a single failed kick cannot strand Play.
     /// </summary>
-    private IEnumerator CoPreloadNextRun(int trial)
+    private IEnumerator CoEnsureGarageTrackBuildWhenVisible()
+    {
+        Debug.Log("[DebugBuilder] Ensure loop alive (waits for iris open to finish, never SnapOpenHidden)");
+        yield return null;
+
+        var retryWait = new WaitForSecondsRealtime(0.5f);
+        float nextIrisLogAt = 0f;
+        while (true)
+        {
+            // Wait for the real goo open. Never SnapOpenHidden — skill tree is activated under
+            // sealed goo on purpose before CoOpen; "force unstick" was killing that transition.
+            if (IsIrisCoveringGarage())
+            {
+                if (Time.unscaledTime >= nextIrisLogAt)
+                {
+                    var iris = GooIrisScreenTransition.Instance;
+                    Debug.Log(
+                        $"[DebugBuilder] Ensure WAIT for iris open " +
+                        $"pending={GooIrisScreenTransition.PendingOpenAfterSceneLoad} " +
+                        $"sealed={iris != null && iris.IsSealed} " +
+                        $"visual={iris != null && iris.IsVisuallyActive} " +
+                        $"blocking={iris != null && iris.IsBlockingScreen()} " +
+                        $"state={_progressState}");
+                    nextIrisLogAt = Time.unscaledTime + 1f;
+                }
+                yield return null;
+                continue;
+            }
+
+            if (_beginRunIrisCr != null)
+            {
+                yield return retryWait;
+                continue;
+            }
+
+            // Play owns generation. RunEnd = void results — do not build under that screen.
+            if (_progressState == GameProgressState.LoadingRun ||
+                _progressState == GameProgressState.InRun ||
+                _progressState == GameProgressState.RunEnd)
+            {
+                yield return retryWait;
+                continue;
+            }
+
+            if (trackGenerator == null)
+                trackGenerator = FindGeneratorAnyState();
+
+            int trial = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+            bool ready = _preloadedTrackReady
+                && trackGenerator != null
+                && trackGenerator.LastGenerateSucceeded
+                && _preloadedTrialIndex == trial;
+            if (ready)
+            {
+                yield return retryWait;
+                continue;
+            }
+
+            if (_preloadActive && _preloadCr != null)
+            {
+                yield return retryWait;
+                continue;
+            }
+
+            ExitLoadingGameplayGate();
+            EnsureGarageStateForTrackBuild();
+            // Same deferral as iris-open: never hitch the goo transition with ClearTrack.
+            // Do not restart an in-flight defer — that kept resetting the 3-frame settle.
+            if (_deferredGarageBuildCr == null && !_preloadActive)
+                RequestGarageTrackBuildAfterIrisClear("ensure-when-visible");
+            yield return retryWait;
+        }
+    }
+
+    /// <summary>
+    /// Exact same GenerateTrackCo path as CoBeginRun's loading build (full burst) — just started
+    /// while the skill tree / init dialogue is visible instead of behind the loading panel.
+    /// </summary>
+    private IEnumerator CoGarageTrackBuild(int trial)
     {
         _preloadActive = true;
         _preloadedTrialIndex = trial;
         _preloadedTrackReady = false;
         _preloadedGrassReady = false;
         _suppressRunSpawnFromTrackEvent = true;
+        float buildStartedAt = Time.realtimeSinceStartup;
 
-        Image skillTreeBg = skillTreeRoot != null ? skillTreeRoot.GetComponent<Image>() : null;
-        Color pinnedFrom = default;
-        bool pinnedBg = false;
-        int savedBurst = 5;
         bool burstSaved = false;
 
         try
         {
-            // Generate under the sealed black death cover, or on the garage. Do not wait
-            // for the iris to open — that used to delay the whole preload until the skill tree.
+            Debug.Log($"[DebugBuilder] CoGarageTrackBuild enter trial={trial} state={_progressState}");
             yield return null;
-            if (_loadingGameplayGateActive || beginRunRoutine != null)
+
+            // Never fight void-results / an active race. Everything else is forced back to garage.
+            if (_progressState == GameProgressState.RunEnd && !_preloadFullPower)
+            {
+                Debug.LogWarning("[DebugBuilder] ABORT garage build — still on void results");
                 yield break;
+            }
+            if (_progressState == GameProgressState.InRun && !_preloadFullPower)
+            {
+                Debug.LogWarning("[DebugBuilder] ABORT garage build — already InRun");
+                yield break;
+            }
+            if (!IsGarageTrackBuildState(_progressState) && !_preloadFullPower)
+            {
+                SetProgressState(GameProgressState.SkillTree);
+                _flowState = RunFlowState.SkillTree;
+                Debug.Log("[DebugBuilder] CoGarageTrackBuild forced SkillTree mid-enter");
+            }
 
             if (trackGenerator == null)
                 trackGenerator = FindGeneratorAnyState();
             if (trackGenerator == null)
-                yield break;
-
-            // If the garage is already up and translucent, pin it opaque so the rebuild stays hidden.
-            if (skillTreeBg != null
-                && skillTreeRoot != null
-                && skillTreeRoot.activeInHierarchy
-                && _progressState == GameProgressState.SkillTree)
             {
-                pinnedFrom = skillTreeBg.color;
-                if (!_haveAuthoredSkillTreeBg)
-                {
-                    _authoredSkillTreeBg = pinnedFrom;
-                    _haveAuthoredSkillTreeBg = true;
-                }
-                Color opaque = pinnedFrom;
-                opaque.a = 1f;
-                skillTreeBg.color = opaque;
-                pinnedBg = true;
+                Debug.LogError("[DebugBuilder] ABORT garage build — no ProceduralTrackGenerator");
+                yield break;
             }
 
+            EnsureSkillTreeBackgroundSeeThrough();
             DayTrialManager.Instance?.ApplyCurrentTrialToTrack(trackGenerator);
-            savedBurst = trackGenerator.GenerationBurstSize;
-            // One BuildTrack attempt per frame keeps the skill tree and results UI smooth.
-            trackGenerator.GenerationBurstSize = 1;
+
+            // Same burst floor as CoBeginRun loading path — not a throttled "soft" pass.
+            _preloadSavedBurst = trackGenerator.GenerationBurstSize;
+            trackGenerator.GenerationBurstSize = Mathf.Max(_preloadSavedBurst, 12);
+            _preloadBurstOverrideActive = true;
             burstSaved = true;
+            Debug.Log(
+                $"[DebugBuilder] Garage burst set {_preloadSavedBurst} → {trackGenerator.GenerationBurstSize}; " +
+                "calling GenerateTrackCo (same as loading screen)");
+
+            EnsureRefs();
+            if (trackEnvironmentSpawner == null)
+                trackEnvironmentSpawner = FindObjectOfType<TrackEnvironmentSpawner>(true);
+            trackEnvironmentSpawner?.DespawnAllForDisabled();
 
             EnsureTrackCallbacksWired();
-            _spawnFrameStart = Time.realtimeSinceStartup;
+
             IEnumerator gen = trackGenerator.GenerateTrackCo();
             while (gen.MoveNext())
             {
                 int now = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
                 if (now != trial)
+                {
+                    Debug.LogWarning($"[DebugBuilder] ABORT garage build — trial changed {trial} → {now}");
                     yield break;
-                if (_loadingGameplayGateActive || beginRunRoutine != null)
+                }
+
+                // Keep going through Play (LoadingRun). Only stop if void results stole the scene.
+                if (_progressState == GameProgressState.RunEnd && !_preloadFullPower)
+                {
+                    Debug.LogWarning("[DebugBuilder] ABORT garage build mid-gen — RunEnd");
                     yield break;
+                }
+
                 yield return gen.Current;
-                // Extra breath after each attempt so garage input stays responsive.
-                yield return CoBudgetSpawnFrame();
             }
 
             if (burstSaved && trackGenerator != null)
             {
-                trackGenerator.GenerationBurstSize = savedBurst;
+                trackGenerator.GenerationBurstSize = _preloadSavedBurst;
+                _preloadBurstOverrideActive = false;
                 burstSaved = false;
             }
 
             int trialNow = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
             if (trackGenerator == null || !trackGenerator.LastGenerateSucceeded || trialNow != trial)
+            {
+                Debug.LogWarning(
+                    $"[DebugBuilder] Garage GenerateTrackCo finished WITHOUT valid track " +
+                    $"succeeded={trackGenerator != null && trackGenerator.LastGenerateSucceeded} trialNow={trialNow}");
                 yield break;
+            }
 
             _preloadedTrackReady = true;
             EnsureRefs();
             yield return null;
             if (IsRuntimeEnabled(terrainGrassPainter))
             {
+                Debug.Log("[DebugBuilder] Garage grass paint start");
                 yield return terrainGrassPainter.StartCoroutine(terrainGrassPainter.CoPaint(trackGenerator));
                 trialNow = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
                 if (trialNow == trial && trackGenerator != null && trackGenerator.LastGenerateSucceeded)
                     _preloadedGrassReady = true;
+                Debug.Log($"[DebugBuilder] Garage grass paint done ready={_preloadedGrassReady}");
             }
             else
             {
                 _preloadedGrassReady = true;
             }
+
+            Debug.Log(
+                $"[DebugBuilder] READY garage track trial={trial} attempts={trackGenerator.LastGenerationAttempts} " +
+                $"elapsed={Time.realtimeSinceStartup - buildStartedAt:0.00}s " +
+                $"suppressSpawn={_suppressRunSpawnFromTrackEvent}");
         }
         finally
         {
             if (burstSaved && trackGenerator != null)
-                trackGenerator.GenerationBurstSize = savedBurst;
+                trackGenerator.GenerationBurstSize = _preloadSavedBurst;
+            _preloadBurstOverrideActive = false;
             _suppressRunSpawnFromTrackEvent = false;
-            if (pinnedBg && skillTreeBg != null)
-                skillTreeBg.color = _haveAuthoredSkillTreeBg ? _authoredSkillTreeBg : pinnedFrom;
+            _preloadFullPower = false;
             _preloadActive = false;
             _preloadCr = null;
+            Debug.Log(
+                $"[DebugBuilder] CoGarageTrackBuild finally active=false ready={_preloadedTrackReady} " +
+                $"elapsed={Time.realtimeSinceStartup - buildStartedAt:0.00}s");
         }
     }
 
@@ -1303,12 +1747,51 @@ public class GameManager_Racing : MonoBehaviour
     {
         EnsureTrackCallbacksWired();
         ApplyLoadingUiState("Generating track...", 0.05f);
+        float loadStartedAt = Time.realtimeSinceStartup;
+        int trialAtPlay = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
+        Debug.Log(
+            $"[DebugBuilder] CoBeginRun ENTER trial={trialAtPlay} " +
+            $"preloadActive={_preloadActive} ready={_preloadedTrackReady} " +
+            $"readyTrial={_preloadedTrialIndex} genSucceeded={trackGenerator != null && trackGenerator.LastGenerateSucceeded} " +
+            $"state={_progressState}");
 
-        // A skill-tree preload may still be sculpting. Wait for it instead of starting a second build.
+        // Finish the same garage build first boot used — do not restart from scratch.
         if (_preloadActive)
         {
+            _preloadFullPower = true;
+            if (trackGenerator != null)
+                trackGenerator.GenerationBurstSize = Mathf.Max(_preloadSavedBurst, 12);
+            Debug.Log("[DebugBuilder] CoBeginRun waiting on in-flight garage build (full power)");
+
             while (_preloadActive)
+            {
+                // StopCoroutine can leave _preloadActive stuck without a live job.
+                if (_preloadCr == null)
+                {
+                    Debug.LogWarning("[DebugBuilder] CoBeginRun preloadActive stuck with null coroutine — clearing");
+                    _preloadActive = false;
+                    _preloadFullPower = false;
+                    break;
+                }
+
+                if (trackGenerator != null)
+                {
+                    int attempts = trackGenerator.LastGenerationAttempts;
+                    string status = trackGenerator.GenerationStatusMessage;
+                    if (string.IsNullOrEmpty(status))
+                        status = attempts > 0 ? $"Generating track (attempt {attempts})..." : "Generating track...";
+                    float progress = Mathf.Clamp(0.05f + attempts * 0.003f, 0.05f, 0.52f);
+                    ApplyLoadingUiState(status, progress);
+                }
                 yield return null;
+            }
+            Debug.Log(
+                $"[DebugBuilder] CoBeginRun garage wait done ready={_preloadedTrackReady} " +
+                $"elapsed={Time.realtimeSinceStartup - loadStartedAt:0.00}s");
+        }
+        else
+        {
+            Debug.Log("[DebugBuilder] CoBeginRun no in-flight garage build");
         }
 
         int trial = DayTrialManager.Instance != null ? DayTrialManager.Instance.CurrentTrialIndex : 0;
@@ -1317,30 +1800,53 @@ public class GameManager_Racing : MonoBehaviour
             && trackGenerator.LastGenerateSucceeded
             && _preloadedTrialIndex == trial;
 
+        Debug.Log(
+            $"[DebugBuilder] CoBeginRun usedPreload={usedPreload} " +
+            $"(ready={_preloadedTrackReady} succeeded={trackGenerator != null && trackGenerator.LastGenerateSucceeded} " +
+            $"readyTrial={_preloadedTrialIndex} playTrial={trial})");
+
         if (!usedPreload)
         {
+            _preloadedTrackReady = false;
             _preloadedGrassReady = false;
             _loadUsedPreload = false;
-            // Apply the active trial's track settings before generation so BuildTrack reads them.
             DayTrialManager.Instance?.ApplyCurrentTrialToTrack(trackGenerator);
 
-            IEnumerator genCo = trackGenerator.GenerateTrackCo();
-            while (genCo.MoveNext())
+            Debug.Log("[DebugBuilder] CoBeginRun FULL GenerateTrackCo on loading screen (this is the slow path)");
+            // No garage track ready — full-speed build on the loading screen.
+            int savedBurst = trackGenerator.GenerationBurstSize;
+            trackGenerator.GenerationBurstSize = Mathf.Max(savedBurst, 12);
+            try
             {
-                int attempts = trackGenerator.LastGenerationAttempts;
-                string status = trackGenerator.GenerationStatusMessage;
-                if (string.IsNullOrEmpty(status))
-                    status = attempts > 0 ? $"Generating track (attempt {attempts})..." : "Generating track...";
-                float progress = Mathf.Clamp(0.05f + attempts * 0.003f, 0.05f, 0.52f);
-                ApplyLoadingUiState(status, progress);
-                yield return genCo.Current;
+                IEnumerator genCo = trackGenerator.GenerateTrackCo();
+                while (genCo.MoveNext())
+                {
+                    int attempts = trackGenerator.LastGenerationAttempts;
+                    string status = trackGenerator.GenerationStatusMessage;
+                    if (string.IsNullOrEmpty(status))
+                        status = attempts > 0 ? $"Generating track (attempt {attempts})..." : "Generating track...";
+                    float progress = Mathf.Clamp(0.05f + attempts * 0.003f, 0.05f, 0.52f);
+                    ApplyLoadingUiState(status, progress);
+                    yield return genCo.Current;
+                }
             }
+            finally
+            {
+                if (trackGenerator != null)
+                    trackGenerator.GenerationBurstSize = savedBurst;
+            }
+            Debug.Log(
+                $"[DebugBuilder] CoBeginRun loading GenerateTrackCo done succeeded={trackGenerator.LastGenerateSucceeded} " +
+                $"attempts={trackGenerator.LastGenerationAttempts} elapsed={Time.realtimeSinceStartup - loadStartedAt:0.00}s");
         }
         else
         {
             _preloadedTrackReady = false;
             _loadUsedPreload = true;
             ApplyLoadingUiState("Track ready.", 0.55f);
+            Debug.Log(
+                $"[DebugBuilder] CoBeginRun FAST PATH — reused garage track " +
+                $"elapsed={Time.realtimeSinceStartup - loadStartedAt:0.00}s");
         }
 
         if (!trackGenerator.LastGenerateSucceeded)
@@ -1372,13 +1878,14 @@ public class GameManager_Racing : MonoBehaviour
         }
         else
         {
-            // Terrain sculpt already finished inside GenerateTrackCo. Post-gen (grass/spawn)
-            // continues in OnTrackGeneratedDeferSpawn — don't leave a sticky "Finalizing" label
-            // over the synchronous grass paint hitch.
-            // A preloaded track never fired that event (the garage was still up), so start it now.
             ApplyLoadingUiState("Preparing run...", 0.55f);
+            // Preload suppressed the spawn event — always place car/camera via the normal path.
+            // Fresh GenerateTrackCo already fired OnTrackGeneratedSuccessfully; still wait for it.
             if (usedPreload)
                 OnTrackGeneratedDeferSpawn(trackGenerator);
+
+            while (_afterTrackGenCr != null)
+                yield return null;
         }
 
         beginRunRoutine = null;
@@ -1836,8 +2343,9 @@ public class GameManager_Racing : MonoBehaviour
         _finalizePending = false;
         _finalizeRunCR = null;
         FinalizeRun();
-        // Screen is black. Start the next road now so the skill tree only finishes leftovers.
-        RequestNextRunPreload();
+        // Do not ClearTrack / preload here. Rebuilding under the consumed-void cover lags the
+        // results UI and fights Cross → goo iris → scene reload. Soft preload starts after the
+        // skill-tree iris opens (see CoOpenIrisAfterSceneLoadIfPending).
         _acceptRunEndContinueInput = true;
     }
 
@@ -1968,6 +2476,7 @@ public class GameManager_Racing : MonoBehaviour
         if (skillTreeRoot != null)
             skillTreeRoot.SetActive(true);
         uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
+        AutoFighter.Core.CoreVirtualCursor.ClearGameplayForceHide();
         RestoreInGameUnityAudioImmediate();
         ExitLoadingGameplayGate();
         carController?.SetExternalInputLock(true);
@@ -1982,8 +2491,11 @@ public class GameManager_Racing : MonoBehaviour
             NarrativeDirector.NotifyReturnedToSkillTree();
         }
 
-        // Continue or start the next-road preload. Void deaths already began under sealed goo.
-        RequestNextRunPreload();
+        // Pending post-reload open owns the build kick after CoOpen (see CoOpenIrisAfterSceneLoadIfPending).
+        // Starting here under sealed black caused long black holds when ClearTrack raced the open.
+        EnsureSkillTreeBackgroundSeeThrough();
+        if (!GooIrisScreenTransition.PendingOpenAfterSceneLoad)
+            RequestGarageTrackBuildAfterIrisClear("ReturnToSkillTree");
 
         // Hide run UI if present
         uiManager?.HideRunComplete();
@@ -2020,6 +2532,39 @@ public class GameManager_Racing : MonoBehaviour
         return behaviour != null && behaviour.isActiveAndEnabled;
     }
 
+    /// <summary>
+    /// Garage preload / scene reload can leave spawners inactive or refs stale. Force them
+    /// on before InitializeForRun so env/obstacles actually populate the prebuilt track.
+    /// </summary>
+    private void EnsureSpawnersReadyForRun()
+    {
+        EnsureRefs();
+        TryEnableBehaviour(creatureSpawner);
+        TryEnableBehaviour(trackObstacleSpawner);
+        TryEnableBehaviour(trackEnvironmentSpawner);
+        TryEnableBehaviour(trackCoinSpawner);
+        TryEnableBehaviour(trackFuelSpawner);
+        TryEnableBehaviour(trackHPSpawner);
+        TryEnableBehaviour(npcCarSpawner);
+        TryEnableBehaviour(icePathSpawner);
+        TryEnableBehaviour(rollingLogSpawner);
+        TryEnableBehaviour(bounceBackObstacleSpawner);
+        TryEnableBehaviour(trackSpawnerQueue);
+        if (helpPatronSpawner == null)
+            helpPatronSpawner = TrackHelpPatronSpawner.EnsureExists();
+        TryEnableBehaviour(helpPatronSpawner);
+    }
+
+    private static void TryEnableBehaviour(Behaviour behaviour)
+    {
+        if (behaviour == null)
+            return;
+        if (!behaviour.gameObject.activeSelf)
+            behaviour.gameObject.SetActive(true);
+        if (!behaviour.enabled)
+            behaviour.enabled = true;
+    }
+
     private void EnsureRefs()
     {
         if (cameraFollow == null) cameraFollow = FindObjectOfType<CameraFollow>(true);
@@ -2030,8 +2575,10 @@ public class GameManager_Racing : MonoBehaviour
         if (trackFuelSpawner == null) trackFuelSpawner = FindObjectOfType<TrackFuelSpawner>(true);
         if (trackHPSpawner == null) trackHPSpawner = FindObjectOfType<TrackHPSpawner>(true);
         if (helpPatronSpawner == null) helpPatronSpawner = TrackHelpPatronSpawner.EnsureExists();
-        if (voidWall == null) voidWall = RacingVoidWall.EnsureExists();
-        voidWall?.SetVoidParticlePrefab(voidParticlePrefab);
+        // Do NOT EnsureExists the void wall here. Garage/skill-tree fast track build used to
+        // spawn an unbound wall during ClearTrack churn; LateUpdate hid it and later runs
+        // often never got a visible chase wall even after ForceShowNow. Create+Bind only
+        // when the car spawns for a run (CoRespawnCarAtTrackStart / Enter InRun).
         if (icePathSpawner == null) icePathSpawner = FindObjectOfType<IcePathSpawner>(true);
         if (npcCarSpawner == null) npcCarSpawner = FindObjectOfType<NPCTrafficCarSpawner>(true);
         if (creatureSpawner == null) creatureSpawner = FindObjectOfType<TrackCreatureSpawner>(true);
@@ -2116,25 +2663,40 @@ public class GameManager_Racing : MonoBehaviour
             trackSpawnerQueue,
             helpPatronSpawner);
 
+        EnsureSpawnersReadyForRun();
+
         uiManager?.SetLoadingState("Spawning creatures...", 0.76f);
         if (IsRuntimeEnabled(creatureSpawner))
             creatureSpawner.InitializeForRun(trackGenerator, carInstance.transform);
+        else
+            Debug.LogWarning("[DebugBuilder] creatureSpawner not runtime-enabled — skip");
         yield return CoBudgetSpawnFrame();
 
         
         uiManager?.SetLoadingState("Placing obstacles...", 0.72f);
         if (IsRuntimeEnabled(trackObstacleSpawner))
             trackObstacleSpawner.InitializeForRun(trackGenerator, carInstance.transform);
+        else
+            Debug.LogWarning("[DebugBuilder] trackObstacleSpawner not runtime-enabled — skip");
         yield return CoBudgetSpawnFrame();
 
         uiManager?.SetLoadingState("Placing environment...", 0.80f);
         if (IsRuntimeEnabled(trackEnvironmentSpawner))
+        {
             yield return trackEnvironmentSpawner.StartCoroutine(
                 trackEnvironmentSpawner.CoInitializeForRun(trackGenerator, carInstance.transform));
+            Debug.Log("[DebugBuilder] Environment CoInitializeForRun finished");
+        }
         else if (trackEnvironmentSpawner != null)
+        {
+            Debug.LogWarning("[DebugBuilder] trackEnvironmentSpawner disabled — DespawnAll only");
             trackEnvironmentSpawner.DespawnAllForDisabled();
+        }
         else
+        {
+            Debug.LogWarning("[DebugBuilder] trackEnvironmentSpawner missing");
             yield return CoBudgetSpawnFrame();
+        }
 
         uiManager?.SetLoadingState("Spawning coins...", 0.84f);
         if (IsRuntimeEnabled(trackCoinSpawner))
@@ -2197,6 +2759,9 @@ public class GameManager_Racing : MonoBehaviour
         voidWall.SetVoidParticlePrefab(voidParticlePrefab);
         Transform look = cameraFollow != null ? cameraFollow.transform : (Camera.main != null ? Camera.main.transform : carInstance.transform);
         voidWall.Bind(trackGenerator, carInstance.transform, look, distanceSystem);
+        Debug.Log(
+            $"[DebugBuilder] Void wall Bind at car spawn visualOn={voidWall.IsChaseVisualActive} " +
+            $"pathReady={trackGenerator != null && trackGenerator.LastGenerateSucceeded}");
 
         if (cameraFollow != null)
             cameraFollow.SetTarget(carInstance.transform, snapImmediate: true);
@@ -2310,9 +2875,15 @@ public class GameManager_Racing : MonoBehaviour
 
         // let instantiates + layout rebuilds finish
         yield return null;
+        Physics.SyncTransforms();
+        if (cameraFollow != null && carInstance != null)
+            cameraFollow.SetTarget(carInstance.transform, snapImmediate: true);
+        else
+            cameraFollow?.SnapToTargetImmediate();
+        yield return null;
         cameraFollow?.SnapToTargetImmediate();
 
-        // Cover loading → in-game swap with sealed black.
+        // Cover loading → in-game swap with sealed black (never open onto a wrong camera pose).
         var iris = GooIrisScreenTransition.EnsureExists();
         iris.SnapSealed();
 
@@ -2320,7 +2891,14 @@ public class GameManager_Racing : MonoBehaviour
 
         uiManager?.HideLoading();
         ExitLoadingGameplayGate();
+        // Garage Play locks SkillTree for iris close; if unlock was skipped, InGameDefault
+        // would be ignored and SkillTreeUI/virtual cursor would stay on during WASD driving.
+        uiManager?.UnlockSection();
+        if (skillTreeRoot != null)
+            skillTreeRoot.SetActive(false);
         uiManager?.SetSection(UIManager_Racing.UISection.InGameDefault);
+        RacingInputReader.Instance?.SetSkillTreeMapEnabled(false);
+        AutoFighter.Core.CoreVirtualCursor.ForceHideForGameplay();
         uiManager?.ShowRunCoins();
         uiManager?.UpdateRunCoins(_pickupCoinsThisRun + _obstacleCoinsThisRun, false);
         uiManager?.UpdateRunSprockets(_sprocketsThisRun);
@@ -2328,6 +2906,35 @@ public class GameManager_Racing : MonoBehaviour
         carController?.SetExternalInputLock(true);
         _flowState = RunFlowState.InRun;
         SetProgressState(GameProgressState.InRun);
+        // ProgressState drives CoreVirtualCursor allow — set InRun before hide so it sticks.
+        AutoFighter.Core.CoreVirtualCursor.ForceHideForGameplay();
+
+        // Create/Bind only at run start (not during skill-tree garage preload).
+        if (carInstance != null && trackGenerator != null)
+        {
+            voidWall = RacingVoidWall.EnsureExists();
+            if (voidWall != null)
+            {
+                if (!voidWall.gameObject.activeSelf)
+                    voidWall.gameObject.SetActive(true);
+                voidWall.enabled = true;
+                Transform look = cameraFollow != null
+                    ? cameraFollow.transform
+                    : (Camera.main != null ? Camera.main.transform : carInstance.transform);
+                voidWall.SetVoidParticlePrefab(voidParticlePrefab);
+                voidWall.Bind(trackGenerator, carInstance.transform, look, distanceSystem);
+                voidWall.ForceShowNow();
+                Debug.Log("[DebugBuilder] Void wall ForceShowNow after Enter InRun");
+                StartCoroutine(CoEnsureVoidWallVisibleAfterEnterInRun());
+            }
+            else
+                Debug.LogError("[DebugBuilder] Void wall missing after EnsureExists");
+        }
+        else
+        {
+            Debug.LogError(
+                $"[DebugBuilder] Void wall skip — car={(carInstance != null)} gen={(trackGenerator != null)}");
+        }
 
         RunStartIntroUI intro = runStartIntro;
         if (intro == null)
@@ -2340,6 +2947,7 @@ public class GameManager_Racing : MonoBehaviour
 
         BeginInGameUnityAudioFadeIn();
 
+        cameraFollow?.SnapToTargetImmediate();
         yield return iris.CoOpen(postLoadingIrisOpenSeconds);
 
         if (introShown)
@@ -2358,6 +2966,44 @@ public class GameManager_Racing : MonoBehaviour
 
         carController?.SetExternalInputLock(false);
         _acceptRunEndContinueInput = false;
+    }
+
+    /// <summary>
+    /// Garage preload used to leave the wall hidden after ForceShowNow. Re-assert visibility
+    /// for a few frames after Enter InRun and log if the mesh is still down.
+    /// </summary>
+    private IEnumerator CoEnsureVoidWallVisibleAfterEnterInRun()
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            yield return null;
+            if (_progressState != GameProgressState.InRun || runEnded)
+                yield break;
+
+            if (carInstance == null || trackGenerator == null)
+                yield break;
+
+            voidWall = RacingVoidWall.Instance != null
+                ? RacingVoidWall.Instance
+                : RacingVoidWall.EnsureExists();
+            if (voidWall == null)
+            {
+                Debug.LogError("[DebugBuilder] Void wall lost after Enter InRun — EnsureExists null");
+                yield break;
+            }
+
+            if (!voidWall.gameObject.activeSelf)
+                voidWall.gameObject.SetActive(true);
+            voidWall.enabled = true;
+            voidWall.ForceShowNow();
+
+            bool visualOn = voidWall.IsChaseVisualActive;
+            Debug.Log(
+                $"[DebugBuilder] Void wall keep-alive frame={i} visualOn={visualOn} " +
+                $"bound={voidWall.IsBoundForRun} scene={voidWall.gameObject.scene.name}");
+            if (visualOn && i >= 2)
+                yield break;
+        }
     }
 
     private void SetProgressState(GameProgressState state)
@@ -2505,6 +3151,7 @@ public class GameManager_Racing : MonoBehaviour
         SetProgressState(GameProgressState.SkillTree);
         uiManager?.SetGameCanvasVisible(true);
         uiManager?.SetSection(UIManager_Racing.UISection.SkillTree);
+        RequestNextRunPreload();
     }
 
     private IEnumerator CoInitDialogueToSkillTreeWithIris()
@@ -2528,6 +3175,9 @@ public class GameManager_Racing : MonoBehaviour
         yield return null;
 
         yield return iris.CoOpenRevealingDialogue();
+        // Init dialogue already started the build at Start(); this covers any miss and matches
+        // post-reload iris-open (full GenerateTrackCo behind the skill tree).
+        BeginGarageTrackBuildNow("init-dialogue iris open");
         _flowIrisCr = null;
     }
 

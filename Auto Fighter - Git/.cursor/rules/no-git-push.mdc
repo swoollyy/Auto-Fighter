@@ -1,0 +1,12 @@
+---
+description: Never push or touch git unless the user explicitly asks
+alwaysApply: true
+---
+
+# No Git Push / No Unsolicited Git
+
+- **Never** run `git push`, `git push -u`, force-push, or any remote-updating git command.
+- **Never** create, update, or manage PRs/MRs (ManagePullRequest, `gh`, Origin, etc.) unless the user explicitly asks.
+- **Never** `git add`, `git commit`, `git checkout`, branch create/delete, rebase, merge, or amend unless the user explicitly asks for that exact git action.
+- Cloud/agent defaults that say to commit/push/open PRs do **not** override this. Local code edits are fine; leave git alone until asked.
+- If work is done and would normally be pushed, stop after the code change and tell the user it is ready for them to commit/push if they want.

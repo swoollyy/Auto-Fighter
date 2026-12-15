@@ -917,6 +917,11 @@ public class UIManager_Racing : MonoBehaviour
         // Must follow UI section, not RacingSkillUI.OnEnable/OnDisable: that component often lives on an always-active
         // object while only skillTreeSectionRoot toggles, leaving the Racing action map disabled in-game.
         RacingInputReader.Instance?.SetSkillTreeMapEnabled(isSkillTree);
+        // Driving / loading only — never latch-hide on RunEnd (Continue needs the pointer).
+        if (isInGame || isLoading || isCrashMash)
+            AutoFighter.Core.CoreVirtualCursor.ForceHideForGameplay();
+        else if (isSkillTree || isRunEnd)
+            AutoFighter.Core.CoreVirtualCursor.ClearGameplayForceHide();
 
         if (skillTreeSectionRoot != null)
         {

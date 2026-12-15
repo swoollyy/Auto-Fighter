@@ -204,6 +204,9 @@ public class TrackEnvironmentSpawner : MonoBehaviour
     private void Update()
     {
         if (!isActiveAndEnabled) return;
+        // Soft track preload / garage / void results destroy road props; don't stream into a dead pool.
+        var gm = GameManager_Racing.Instance;
+        if (gm == null || !gm.IsGameplayLive) return;
         if (trackGenerator == null || playerTransform == null) return;
         if (_totalLength <= 0f) return;
 
@@ -622,7 +625,18 @@ public class TrackEnvironmentSpawner : MonoBehaviour
     private bool TrySpawnAtSlot(int slot, int sub)
     {
         int key = PackKey(slot, sub);
-        if (_spawnedByKey.ContainsKey(key) || _failedKeys.Contains(key)) return false;
+        if (_failedKeys.Contains(key)) return false;
+        if (_spawnedByKey.TryGetValue(key, out GameObject existing))
+        {
+            if (existing == null)
+            {
+                _spawnedByKey.Remove(key);
+                _prefabByKey.Remove(key);
+                UnregisterOccupied(key);
+            }
+            else
+                return false;
+        }
         if (_spawnedByKey.Count >= EffectiveMaxActive()) return false;
         if (_totalLength <= 0f) return false;
 
@@ -690,6 +704,11 @@ public class TrackEnvironmentSpawner : MonoBehaviour
 
         Vector3 spawnPos = groundPoint;
         GameObject go = TakeFromPool(prefab, spawnPos, Quaternion.identity, parent);
+        if (go == null)
+        {
+            _failedKeys.Add(key);
+            return false;
+        }
 
         if (overrideSpawnedLayer)
         {
@@ -994,6 +1013,7 @@ public class TrackEnvironmentSpawner : MonoBehaviour
 
     private void EnsurePoolRoot()
     {
+        // Unity fake-null: destroyed roots still look non-null to C# without the overloaded ==.
         if (_poolRoot != null)
             return;
 
@@ -1005,13 +1025,22 @@ public class TrackEnvironmentSpawner : MonoBehaviour
 
     private GameObject TakeFromPool(GameObject prefab, Vector3 pos, Quaternion rot, Transform parent)
     {
-        if (_pool.TryGetValue(prefab, out Stack<GameObject> stack) && stack.Count > 0)
+        if (prefab == null)
+            return null;
+
+        if (_pool.TryGetValue(prefab, out Stack<GameObject> stack))
         {
-            GameObject reused = stack.Pop();
-            reused.transform.SetParent(parent, false);
-            reused.transform.SetPositionAndRotation(pos, rot);
-            reused.SetActive(true);
-            return reused;
+            while (stack.Count > 0)
+            {
+                GameObject reused = stack.Pop();
+                // Track rebuild / ClearTrack can Destroy live props that were still pooled.
+                if (reused == null)
+                    continue;
+                reused.transform.SetParent(parent, false);
+                reused.transform.SetPositionAndRotation(pos, rot);
+                reused.SetActive(true);
+                return reused;
+            }
         }
 
         return Instantiate(prefab, pos, rot, parent);
